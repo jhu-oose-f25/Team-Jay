@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from sqlalchemy import create_engine, text
-from sqlalchemy.sql.elements import TextClause  # <-- add this
+from sqlalchemy.sql.elements import TextClause  
 from dotenv import load_dotenv
 
 repo_root = Path(__file__).resolve().parents[1]
