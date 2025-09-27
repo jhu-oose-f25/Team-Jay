@@ -7,13 +7,11 @@ from backend.db import run_sql
 TM_KEY = os.getenv("TM_API_KEY")
 BASE = "https://app.ticketmaster.com/discovery/v2/events.json"
 
-# JHU (21218) anchor
 LAT, LON = 39.3302, -76.6219
 
 def _iso_or_none(s: str | None) -> str | None:
     if not s:
         return None
-    # Normalize trailing Z to +00:00 for fromisoformat
     return s.replace("Z", "+00:00")
 
 def _safe_end(start_iso: str | None) -> str | None:
@@ -39,8 +37,8 @@ def upsert(ev: Dict[str, Any]) -> None:
     dates = ev.get("dates") or {}
     start = dates.get("start") or {}
     start_iso = _iso_or_none(start.get("dateTime")) or start.get("localDate")
-    # If only a date (no time), approximate midnight UTC so CHECK passes after +2h
-    if start_iso and len(start_iso) == 10:  # YYYY-MM-DD
+    # remember this is UTC!
+    if start_iso and len(start_iso) == 10:  
         start_iso = start_iso + "T00:00:00+00:00"
 
     end_iso = _safe_end(start_iso)
@@ -97,8 +95,6 @@ def fetch_and_ingest(radius_mi: float = 10.0, size: int = 100) -> int:
         raise SystemExit("TM_API_KEY not set.")
     total = 0
 
-    # Ticketmaster's `size` is per-page. Since you just want up to `size`,
-    # we can do a single page request with size=min(size, 100).
     page_size = min(size, 100)
 
     params = {
@@ -106,8 +102,8 @@ def fetch_and_ingest(radius_mi: float = 10.0, size: int = 100) -> int:
         "latlong": "39.3302,-76.6219",  # JHU
         "radius": int(round(radius_mi)),
         "unit": "miles",
-        "size": page_size,              # match your curl
-        # keep it minimal; add filters later if needed
+        "size": page_size,           
+        # add more filters here maybe?
     }
 
     resp = requests.get(BASE, params=params, timeout=30)
