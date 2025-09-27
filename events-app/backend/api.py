@@ -11,14 +11,14 @@ from uuid import UUID
 app = FastAPI(title="Baltimore Events API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # or restrict to your frontend domain later
+    allow_origins=["*"], 
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# JHU anchor defaults
+# JHU anchor 
 DEFAULT_LAT, DEFAULT_LON = 39.3302, -76.6219
 
 class EventOut(BaseModel):
