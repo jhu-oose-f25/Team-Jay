@@ -2,7 +2,7 @@ import os
 import requests
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
-from backend.db import run_sql
+from db import run_sql
 
 TM_KEY = os.getenv("TM_API_KEY")
 BASE = "https://app.ticketmaster.com/discovery/v2/events.json"
@@ -38,7 +38,7 @@ def upsert(ev: Dict[str, Any]) -> None:
     start = dates.get("start") or {}
     start_iso = _iso_or_none(start.get("dateTime")) or start.get("localDate")
     # remember this is UTC!
-    if start_iso and len(start_iso) == 10:  
+    if start_iso and len(start_iso) == 10:
         start_iso = start_iso + "T00:00:00+00:00"
 
     end_iso = _safe_end(start_iso)
@@ -102,7 +102,7 @@ def fetch_and_ingest(radius_mi: float = 10.0, size: int = 100) -> int:
         "latlong": "39.3302,-76.6219",  # JHU
         "radius": int(round(radius_mi)),
         "unit": "miles",
-        "size": page_size,           
+        "size": page_size,
         # add more filters here maybe?
     }
 
