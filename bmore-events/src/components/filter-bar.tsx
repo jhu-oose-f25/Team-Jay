@@ -36,6 +36,20 @@ const distances = [
   { value: 50, label: 'Within 50 mi' }
 ];
 
+// Category color mapping for themed badges
+const getCategoryBadgeStyle = (category: Category) => {
+  const colorMap: Record<Category, string> = {
+    'Music': 'bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20',
+    'Arts': 'bg-[var(--lavender)]/15 text-[#6b46c1] border-[var(--lavender)]/25 hover:bg-[var(--lavender)]/25',
+    'Volunteering': 'bg-[var(--mint)]/15 text-[#059669] border-[var(--mint)]/25 hover:bg-[var(--mint)]/25',
+    'Tech': 'bg-[#3b82f6]/10 text-[#1d4ed8] border-[#3b82f6]/20 hover:bg-[#3b82f6]/20',
+    'Social': 'bg-[var(--accent)]/15 text-[#b8860b] border-[var(--accent)]/25 hover:bg-[var(--accent)]/25',
+    'Outdoors': 'bg-[#10b981]/10 text-[#047857] border-[#10b981]/20 hover:bg-[#10b981]/20',
+    'Other': 'bg-[var(--muted)]/10 text-[var(--muted)] border-[var(--muted)]/20 hover:bg-[var(--muted)]/20'
+  };
+  return colorMap[category];
+};
+
 export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
@@ -60,8 +74,8 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     onClear?.();
   };
 
-  const activeFiltersCount = (value.categories?.length || 0) + 
-    (value.datePreset && value.datePreset !== 'All' ? 1 : 0) + 
+  const activeFiltersCount = (value.categories?.length || 0) +
+    (value.datePreset && value.datePreset !== 'All' ? 1 : 0) +
     (value.distance ? 1 : 0);
 
   const FilterContent = () => (
@@ -154,8 +168,8 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
   return (
     <div className="bg-white/50 backdrop-blur-sm border border-border/50 rounded-card p-4 mb-8">
       {/* Desktop Layout */}
-      <div className="hidden md:flex items-center space-x-4">
-        <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="hidden md:block">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
           {/* Date Preset */}
           <div>
             <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
@@ -229,18 +243,30 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         </div>
 
         {/* Active Filters */}
-        <div className="flex flex-wrap gap-2">
-          {value.categories?.map((category) => (
-            <Badge key={category} variant="secondary" className="text-xs">
-              {category}
-            </Badge>
-          ))}
-          {value.distance && (
-            <Badge variant="secondary" className="text-xs">
-              &lt;{value.distance} mi
-            </Badge>
-          )}
-          {activeFiltersCount > 0 && (
+        {activeFiltersCount > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {value.datePreset && value.datePreset !== 'All' && (
+              <Badge
+                className="text-xs bg-[#f59e0b]/10 text-[#d97706] border border-[#f59e0b]/20 hover:bg-[#f59e0b]/20 transition-colors"
+              >
+                {value.datePreset}
+              </Badge>
+            )}
+            {value.categories?.map((category) => (
+              <Badge
+                key={category}
+                className={`text-xs border transition-colors ${getCategoryBadgeStyle(category)}`}
+              >
+                {category}
+              </Badge>
+            ))}
+            {value.distance && (
+              <Badge
+                className="text-xs bg-[var(--accent)]/20 text-[#b8860b] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/30 transition-colors"
+              >
+                &lt;{value.distance} mi
+              </Badge>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -250,8 +276,8 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
               <X className="w-3 h-3 mr-1" />
               Clear
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Mobile Layout */}
@@ -283,13 +309,25 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters Display */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
+            {value.datePreset && value.datePreset !== 'All' && (
+              <Badge
+                className="text-xs bg-[#f59e0b]/10 text-[#d97706] border border-[#f59e0b]/20 hover:bg-[#f59e0b]/20 transition-colors"
+              >
+                {value.datePreset}
+              </Badge>
+            )}
             {value.categories?.map((category) => (
-              <Badge key={category} variant="secondary" className="text-xs">
+              <Badge
+                key={category}
+                className={`text-xs border transition-colors ${getCategoryBadgeStyle(category)}`}
+              >
                 {category}
               </Badge>
             ))}
             {value.distance && (
-              <Badge variant="secondary" className="text-xs">
+              <Badge
+                className="text-xs bg-[var(--accent)]/20 text-[#b8860b] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/30 transition-colors"
+              >
                 &lt;{value.distance} mi
               </Badge>
             )}

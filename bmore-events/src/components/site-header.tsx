@@ -6,9 +6,11 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import { Menu, Search, User } from 'lucide-react';
+import { useSearch } from '@/contexts/search-context';
 
 export function SiteHeader() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const { search, setSearch } = useSearch();
 
   return (
     <header className="sticky top-0 z-50 backdrop-blur supports-[backdrop-filter]:bg-white/70 border-b border-border/40">
@@ -28,6 +30,8 @@ export function SiteHeader() {
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
               <Input
                 placeholder="Search events, venues, vibes…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
                 className="pl-10 bg-white/50 border-border/50 focus:bg-white focus:border-[var(--brand)] focus:ring-1 focus:ring-[var(--brand)]"
               />
             </div>
@@ -62,6 +66,8 @@ export function SiteHeader() {
                     <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
                     <Input
                       placeholder="Search events, venues, vibes…"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
                       className="pl-10"
                     />
                   </div>
