@@ -1,41 +1,95 @@
-import SiteHeader from "@/components/SiteHeader";
-import FilterBar from "@/components/FilterBar/FilterBar";
-import EventList from "@/components/Event/EventList";
+import Image from "next/image";
+import styles from "./page.module.css";
 
-export default function HomePage() {
+export default function Home() {
   return (
-    <>
-      <SiteHeader />
+    <div className={styles.page}>
+      <main className={styles.main}>
+        <Image
+          className={styles.logo}
+          src="/next.svg"
+          alt="Next.js logo"
+          width={180}
+          height={38}
+          priority
+        />
+        <ol>
+          <li>
+            Get started by editing <code>src/app/page.tsx</code>.
+          </li>
+          <li>Save and see your changes instantly.</li>
+        </ol>
 
-      {/* Hero */}
-      <section className="relative overflow-hidden rounded-3xl bg-white/70 p-6 sm:p-10 shadow-sm ring-1 ring-black/5">
-        <div className="absolute -left-12 -top-16 h-56 w-56 rounded-full bg-brand-200/60 blur-3xl" />
-        <div className="absolute -right-12 -bottom-20 h-56 w-56 rounded-full bg-sky-200/60 blur-3xl" />
-        <h1 className="font-[var(--font-fredoka)] text-3xl sm:text-4xl">
-          Discover <span className="text-brand-600">Amazing Events</span> in Baltimore
-        </h1>
-        <p className="mt-3 max-w-2xl text-sm sm:text-base text-neutral-600">
-          Connect with your community through music, arts, volunteering, tech meetups, and more.
-          Find events that match your interests and schedule.
-        </p>
-        <div className="mt-4 flex flex-wrap gap-2 text-xs text-neutral-600">
-          <span className="rounded-full bg-neutral-100 px-3 py-1">100+ events</span>
-          <span className="rounded-full bg-neutral-100 px-3 py-1">6 categories</span>
-          <span className="rounded-full bg-neutral-100 px-3 py-1">Location aware</span>
+        <div className={styles.ctas}>
+          <a
+            className={styles.primary}
+            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Image
+              className={styles.logo}
+              src="/vercel.svg"
+              alt="Vercel logomark"
+              width={20}
+              height={20}
+            />
+            Deploy now
+          </a>
+          <a
+            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.secondary}
+          >
+            Read our docs
+          </a>
         </div>
-      </section>
-
-      {/* Content area */}
-      <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-[320px_1fr]">
-        {/* Sticky filters on desktop */}
-        <aside className="lg:sticky lg:top-6 lg:self-start">
-          <FilterBar />
-        </aside>
-
-        <main>
-          <EventList />
-        </main>
-      </div>
-    </>
+      </main>
+      <footer className={styles.footer}>
+        <a
+          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <Image
+            aria-hidden
+            src="/file.svg"
+            alt="File icon"
+            width={16}
+            height={16}
+          />
+          Learn
+        </a>
+        <a
+          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <Image
+            aria-hidden
+            src="/window.svg"
+            alt="Window icon"
+            width={16}
+            height={16}
+          />
+          Examples
+        </a>
+        <a
+          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <Image
+            aria-hidden
+            src="/globe.svg"
+            alt="Globe icon"
+            width={16}
+            height={16}
+          />
+          Go to nextjs.org →
+        </a>
+      </footer>
+    </div>
   );
 }
