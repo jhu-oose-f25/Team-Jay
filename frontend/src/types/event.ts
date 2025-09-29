@@ -1,0 +1,48 @@
+export type Category = 'Music' | 'Arts' | 'Volunteering' | 'Tech' | 'Social' | 'Outdoors' | 'Other';
+
+export interface Venue {
+  id: string;
+  name: string;
+  address: string;
+  addressShort?: string; // e.g., "Fells Point"
+  city: string;
+  state: string;
+  zipCode?: string;
+  latitude?: number;
+  longitude?: number;
+  capacity?: number;
+  website?: string;
+  phone?: string;
+}
+
+export interface Organizer {
+  id: string;
+  name: string;
+  email?: string;
+  website?: string;
+  description?: string;
+  verified?: boolean;
+}
+
+export interface EventItem {
+  id: string;
+  title: string;
+  description?: string;
+  startAt: string; // ISO
+  endAt?: string;  // ISO
+  venue: Venue;
+  organizer: Organizer;
+  distanceMiles?: number;
+  categories: Category[];
+  thumbnailUrl?: string;
+  popularity?: number; // optional numeric score
+  reasonBlurb?: string; // e.g., "New this week · trending"
+  price?: {
+    amount: number;
+    currency: string;
+    isFree: boolean;
+  };
+  maxAttendees?: number;
+  currentAttendees?: number;
+  tags?: string[];
+}
