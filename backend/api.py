@@ -3,7 +3,7 @@ from typing import Optional, List
 from fastapi import FastAPI, Query
 from pydantic import BaseModel
 from sqlalchemy import text
-from backend.db import run_sql
+from db import run_sql
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID
 
@@ -11,18 +11,18 @@ from uuid import UUID
 app = FastAPI(title="Baltimore Events API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# JHU anchor 
+# JHU anchor
 DEFAULT_LAT, DEFAULT_LON = 39.3302, -76.6219
 
 class EventOut(BaseModel):
-    id: UUID 
+    id: UUID
     title: str
     start_at: datetime
     end_at: datetime

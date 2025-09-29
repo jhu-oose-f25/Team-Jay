@@ -6,6 +6,7 @@ import { FilterBar } from '@/components/filter-bar';
 import { ErrorState } from '@/components/error-state';
 import { Button } from '@/components/ui/button';
 import { fetchEventsFromAPI } from '@/lib/api';
+import { fetchEventsMock } from '@/lib/data';
 import { EventItem, Category } from '@/types/event';
 import { useSearch } from '@/contexts/search-context';
 
@@ -34,30 +35,41 @@ export default function Home() {
       setIsLoading(true);
       setError(null);
 
-      // Always use backend API (no fallback to mock data)
-      console.log('Using backend API for events');
-      const dateFilters = getDateFilters();
-      const result = await fetchEventsFromAPI(pageNum, 12, {
-        dateStart: dateFilters.start,
-        dateEnd: dateFilters.end,
-        category: filters.categories?.[0], // Use first category for now
-        distanceMi: filters.distance,
-        lat: 39.3302, // JHU coordinates
-        lon: -76.6219
-      });
+      // Try backend API first, fallback to mock data
+      try {
+        console.log('Trying backend API for events');
+        const dateFilters = getDateFilters();
+        const result = await fetchEventsFromAPI(pageNum, 12, {
+          dateStart: dateFilters.start,
+          dateEnd: dateFilters.end,
+          category: filters.categories?.[0], // Use first category for now
+          distanceMi: filters.distance,
+          lat: 39.3302, // JHU coordinates
+          lon: -76.6219
+        });
 
-      // Set backend as connected
-      setBackendConnected(true);
+        // Set backend as connected
+        setBackendConnected(true);
 
-      // Calculate total pages based on backend response
-      const totalEvents = result.total || 1000; // Fallback if total not provided
-      const calculatedTotalPages = Math.ceil(totalEvents / 12);
-      console.log(`Backend total events: ${totalEvents}, Calculated total pages: ${calculatedTotalPages}`);
-      setTotalPages(calculatedTotalPages);
-      console.log(`Set totalPages to: ${calculatedTotalPages}`);
+        // Calculate total pages based on backend response
+        const totalEvents = result.total || 1000; // Fallback if total not provided
+        const calculatedTotalPages = Math.ceil(totalEvents / 12);
+        console.log(`Backend total events: ${totalEvents}, Calculated total pages: ${calculatedTotalPages}`);
+        setTotalPages(calculatedTotalPages);
+        console.log(`Set totalPages to: ${calculatedTotalPages}`);
 
-      setEvents(result.items);
-      setCurrentPage(pageNum);
+        setEvents(result.items);
+        setCurrentPage(pageNum);
+      } catch (apiError) {
+        console.log('Backend API failed, using mock data:', apiError);
+        setBackendConnected(false);
+
+        // Use mock data as fallback
+        const result = await fetchEventsMock(pageNum, 12);
+        setTotalPages(Math.ceil(result.total / 12));
+        setEvents(result.items);
+        setCurrentPage(pageNum);
+      }
     } catch (err) {
       setError('Failed to load events. Please try again.');
       console.error('Error loading events:', err);
