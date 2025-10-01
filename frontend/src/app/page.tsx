@@ -39,26 +39,62 @@ export default function Home() {
       try {
         console.log('Trying backend API for events');
         const dateFilters = getDateFilters();
-        const result = await fetchEventsFromAPI(pageNum, 12, {
-          dateStart: dateFilters.start,
-          dateEnd: dateFilters.end,
-          category: filters.categories?.[0], // Use first category for now
-          distanceMi: filters.distance,
-          lat: 39.3302, // JHU coordinates
-          lon: -76.6219
-        });
+        
+        // Handle multiple categories by fetching all and filtering client-side if needed
+        let allEvents: EventItem[] = [];
+        
+        if (filters.categories && filters.categories.length > 0) {
+          // Fetch events for each category and combine them
+          const categoryResults = await Promise.all(
+            filters.categories.map(category =>
+              fetchEventsFromAPI(pageNum, 50, { // Fetch more to account for overlap
+                dateStart: dateFilters.start,
+                dateEnd: dateFilters.end,
+                category: category,
+                distanceMi: filters.distance,
+                lat: 39.3302, // JHU coordinates
+                lon: -76.6219
+              })
+            )
+          );
+          
+          // Combine and deduplicate events by ID
+          const eventMap = new Map<string, EventItem>();
+          categoryResults.forEach(result => {
+            result.items.forEach(event => {
+              eventMap.set(event.id, event);
+            });
+          });
+          
+          allEvents = Array.from(eventMap.values());
+          
+          // Sort by popularity (same as backend would do)
+          allEvents.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+          
+          // Paginate the combined results
+          const startIndex = (pageNum - 1) * 12;
+          const paginatedEvents = allEvents.slice(startIndex, startIndex + 12);
+          
+          setEvents(paginatedEvents);
+          setTotalPages(Math.ceil(allEvents.length / 12));
+        } else {
+          // No category filter, fetch normally
+          const result = await fetchEventsFromAPI(pageNum, 12, {
+            dateStart: dateFilters.start,
+            dateEnd: dateFilters.end,
+            distanceMi: filters.distance,
+            lat: 39.3302, // JHU coordinates
+            lon: -76.6219
+          });
+          
+          setEvents(result.items);
+          const totalEvents = result.total || 1000;
+          const calculatedTotalPages = Math.ceil(totalEvents / 12);
+          setTotalPages(calculatedTotalPages);
+        }
 
         // Set backend as connected
         setBackendConnected(true);
-
-        // Calculate total pages based on backend response
-        const totalEvents = result.total || 1000; // Fallback if total not provided
-        const calculatedTotalPages = Math.ceil(totalEvents / 12);
-        console.log(`Backend total events: ${totalEvents}, Calculated total pages: ${calculatedTotalPages}`);
-        setTotalPages(calculatedTotalPages);
-        console.log(`Set totalPages to: ${calculatedTotalPages}`);
-
-        setEvents(result.items);
         setCurrentPage(pageNum);
       } catch (apiError) {
         console.log('Backend API failed, using mock data:', apiError);
