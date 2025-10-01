@@ -34,6 +34,13 @@ class EventOut(BaseModel):
     distance_mi: Optional[float] = None
     score: float
 
+class EventsResponse(BaseModel):
+    items: List[EventOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
 @app.get("/healthz")
 def healthz():
     # simple DB ping
@@ -43,7 +50,8 @@ def healthz():
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
-SQL = text("""
+def get_sql_query(rank_by: str) -> str:
+    base_sql = """
 with base as (
   select
     e.id, e.title, e.start_at, e.end_at, e.url,
@@ -71,11 +79,54 @@ select
   (0.7 * recency_score + 0.3 * pop) as score
 from base
 where (:max_distance is null or distance_mi is null or distance_mi <= :max_distance)
-order by score desc
-limit :limit offset :offset
-""")
+"""
 
-@app.get("/events", response_model=List[EventOut])
+    # Add ordering based on rank_by parameter
+    if rank_by == "date_asc":
+        order_clause = "order by start_at asc"
+    elif rank_by == "date_desc":
+        order_clause = "order by start_at desc"
+    elif rank_by == "distance":
+        order_clause = "order by distance_mi asc nulls last"
+    else:  # default to score
+        order_clause = "order by score desc"
+
+    return base_sql + order_clause + "\nlimit :limit offset :offset"
+
+def get_total_count(params: dict, rank_by: str) -> int:
+    """Get the total count of events matching the filters"""
+    # Create a count query without pagination
+    count_sql = f"""
+    with base as (
+      select
+        e.id, e.title, e.start_at, e.end_at, e.url,
+        c.name as category, e.venue_name, e.city, e.state,
+        case
+          when e.lat is not null and e.lon is not null then
+            2 * 3958.7613 * asin(sqrt(
+              pow(sin(radians((:lat - e.lat) / 2)),2) +
+              cos(radians(e.lat)) * cos(radians(:lat)) *
+              pow(sin(radians((:lon - e.lon) / 2)),2)
+            ))
+          else null
+        end as distance_mi,
+        1.0 / (1.0 + greatest(extract(epoch from (e.start_at - now())) / 3600.0, 0)) as recency_score,
+        random() as pop
+      from app.events e
+      left join app.categories c on c.id = e.category_id
+      where e.start_at >= coalesce(:start_at, now() - interval '1 day')
+        and e.end_at   <= coalesce(:end_at,   now() + interval '180 days')
+        and (:category is null or c.name ilike :category)
+    )
+    select count(*) as total
+    from base
+    where (:max_distance is null or distance_mi is null or distance_mi <= :max_distance)
+    """
+
+    result = run_sql(text(count_sql), params).mappings().first()
+    return result["total"] if result else 0
+
+@app.get("/events", response_model=EventsResponse)
 def list_events(
     date_start: Optional[datetime] = Query(None),
     date_end:   Optional[datetime] = Query(None),
@@ -84,7 +135,8 @@ def list_events(
     lon:        float              = Query(DEFAULT_LON),
     distance_mi:Optional[int]      = Query(None, ge=0),
     page:       int                = Query(1, ge=1),
-    page_size:  int                = Query(20, ge=1, le=100)
+    page_size:  int                = Query(20, ge=1, le=100),
+    rank_by:    str                = Query("score", description="Ranking method: 'score', 'date_asc', 'date_desc', 'distance'")
 ):
     params = {
         "start_at": date_start,
@@ -96,8 +148,18 @@ def list_events(
         "limit": page_size,
         "offset": (page - 1) * page_size
     }
-    rows = run_sql(SQL, params).mappings().all()
-    return [
+
+    # Get the total count first
+    total_count = get_total_count(params, rank_by)
+
+    # Get the appropriate SQL query based on ranking method
+    sql_query = get_sql_query(rank_by)
+    rows = run_sql(text(sql_query), params).mappings().all()
+
+    # Calculate total pages
+    total_pages = (total_count + page_size - 1) // page_size  # Ceiling division
+
+    events = [
         EventOut(
             id=r["id"],
             title=r["title"],
@@ -113,3 +175,11 @@ def list_events(
         )
         for r in rows
     ]
+
+    return EventsResponse(
+        items=events,
+        total=total_count,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages
+    )

@@ -19,6 +19,9 @@ export interface ApiEvent {
 export interface ApiEventsResponse {
   items: ApiEvent[];
   total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }
 
 // Convert API event to frontend EventItem format
@@ -28,9 +31,17 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
     title: apiEvent.title,
     startAt: apiEvent.start_at,
     endAt: apiEvent.end_at,
-    venueName: apiEvent.venue_name || 'Unknown Venue',
-    addressShort: apiEvent.city,
-    city: apiEvent.city,
+    venue: {
+      id: `venue-${apiEvent.id}`,
+      name: apiEvent.venue_name || 'Unknown Venue',
+      address: apiEvent.venue_name || 'Unknown Venue',
+      city: apiEvent.city || 'Baltimore',
+      state: apiEvent.state || 'MD'
+    },
+    organizer: {
+      id: `org-${apiEvent.id}`,
+      name: 'Event Organizer'
+    },
     distanceMiles: apiEvent.distance_mi,
     categories: apiEvent.category ? [apiEvent.category as any] : ['Other'],
     thumbnailUrl: undefined,
@@ -49,8 +60,9 @@ export async function fetchEventsFromAPI(
     distanceMi?: number;
     lat?: number;
     lon?: number;
+    rankBy?: string;
   }
-): Promise<{ items: EventItem[], total: number }> {
+): Promise<{ items: EventItem[], total: number, totalPages?: number }> {
   try {
     const params = new URLSearchParams({
       page: page.toString(),
@@ -75,6 +87,9 @@ export async function fetchEventsFromAPI(
     if (filters?.lon) {
       params.append('lon', filters.lon.toString());
     }
+    if (filters?.rankBy) {
+      params.append('rank_by', filters.rankBy);
+    }
 
     const response = await fetch(`${API_BASE_URL}/events?${params.toString()}`);
 
@@ -82,25 +97,16 @@ export async function fetchEventsFromAPI(
       throw new Error(`API request failed: ${response.status} ${response.statusText}`);
     }
 
-    const apiEvents: ApiEvent[] = await response.json();
+    const apiResponse: ApiEventsResponse = await response.json();
 
     // Convert API events to frontend format
-    const items = apiEvents.map(convertApiEventToEventItem);
+    const items = apiResponse.items.map(convertApiEventToEventItem);
 
-    // Calculate total pages based on current page and items returned
-    // If we got a full page, assume there are more pages
-    // If we got less than a full page, we've reached the end
-    let total;
-    if (items.length === pageSize) {
-      // We got a full page, so there are likely more pages
-      // Estimate total as current page * pageSize + some buffer
-      total = page * pageSize + pageSize;
-    } else {
-      // We got less than a full page, so this is the last page
-      total = (page - 1) * pageSize + items.length;
-    }
-
-    return { items, total };
+    return {
+      items,
+      total: apiResponse.total,
+      totalPages: apiResponse.total_pages
+    };
   } catch (error) {
     console.error('Error fetching events from API:', error);
     throw error;
