@@ -1,0 +1,73 @@
+import { EventItem } from '@/types/event';
+import eventsData from '@/mocks/events.json';
+
+// Enhanced ranking algorithm for better event discovery
+function calculateEventScore(event: any): number {
+  const now = new Date();
+  const eventDate = new Date(event.startAt);
+  const timeUntilEvent = eventDate.getTime() - now.getTime();
+
+  // Base popularity score (0-100)
+  const popularityScore = event.popularity || 0;
+
+  // Recency boost: events happening soon get higher scores
+  const daysUntilEvent = timeUntilEvent / (1000 * 60 * 60 * 24);
+  let recencyScore = 0;
+  if (daysUntilEvent < 0) {
+    recencyScore = -50; // Past events get negative score
+  } else if (daysUntilEvent <= 1) {
+    recencyScore = 50; // Today/tomorrow events get big boost
+  } else if (daysUntilEvent <= 7) {
+    recencyScore = 30; // This week events get good boost
+  } else if (daysUntilEvent <= 30) {
+    recencyScore = 10; // This month events get small boost
+  }
+
+  // Engagement boost: events with more attendees get higher scores
+  const attendanceRate = event.currentAttendees && event.maxAttendees
+    ? event.currentAttendees / event.maxAttendees
+    : 0;
+  const engagementScore = attendanceRate * 20; // Up to 20 points for high attendance
+
+  // Free events get a small boost for accessibility
+  const accessibilityScore = event.price?.isFree ? 5 : 0;
+
+  // Verified organizers get a trust boost (handle both old and new schema)
+  const trustScore = event.organizer?.verified ? 3 : 0;
+
+  // Category diversity bonus (events with multiple categories)
+  const categoryBonus = event.categories.length > 1 ? 2 : 0;
+
+  return popularityScore + recencyScore + engagementScore + accessibilityScore + trustScore + categoryBonus;
+}
+
+export async function fetchEventsMock(page = 1, pageSize = 12): Promise<{items: EventItem[], total: number}> {
+  // Simulate API delay
+  await new Promise(resolve => setTimeout(resolve, 300));
+
+  // Enhanced sorting algorithm
+  const sortedEvents = [...eventsData].sort((a, b) => {
+    const scoreA = calculateEventScore(a);
+    const scoreB = calculateEventScore(b);
+
+    // Primary sort: by calculated score (highest first)
+    if (scoreA !== scoreB) {
+      return scoreB - scoreA;
+    }
+
+    // Secondary sort: by date (soonest first)
+    const dateA = new Date(a.startAt).getTime();
+    const dateB = new Date(b.startAt).getTime();
+    return dateA - dateB;
+  });
+
+  // Calculate pagination
+  const startIndex = (page - 1) * pageSize;
+  const endIndex = startIndex + pageSize;
+  const items = sortedEvents.slice(startIndex, endIndex);
+
+  return {
+    items: items as EventItem[],
+    total: sortedEvents.length
+  };
+}
