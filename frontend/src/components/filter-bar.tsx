@@ -15,6 +15,7 @@ export interface FilterBarProps {
     datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
     categories?: Category[];
     distance?: 5 | 10 | 25 | 50 | undefined;
+    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance';
   };
   onChange?: (next: FilterBarProps['value']) => void;
   onClear?: () => void;
@@ -28,6 +29,13 @@ const datePresets = [
 ];
 
 const categories: Category[] = ['Music', 'Arts', 'Volunteering', 'Tech', 'Social', 'Outdoors', 'Other'];
+
+const rankingOptions = [
+  { value: 'score', label: 'Recommended' },
+  { value: 'date_asc', label: 'Date (Earliest First)' },
+  { value: 'date_desc', label: 'Date (Latest First)' },
+  { value: 'distance', label: 'Distance (Closest First)' }
+];
 
 const distances = [
   { value: undefined, label: 'All distances' },
@@ -168,6 +176,25 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             {distances.map((distance) => (
               <SelectItem key={distance.value || 'undefined'} value={distance.value?.toString() || 'undefined'}>
                 {distance.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* Ranking */}
+      <div>
+        <label className="text-sm font-medium text-[var(--fg)] mb-2 block">
+          Sort by
+        </label>
+        <Select value={value.rankBy || 'score'} onValueChange={(rankBy) => onChange?.({ ...value, rankBy: rankBy as FilterBarProps['value']['rankBy'] })}>
+          <SelectTrigger className="w-full">
+            <SelectValue placeholder="Select ranking" />
+          </SelectTrigger>
+          <SelectContent>
+            {rankingOptions.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
               </SelectItem>
             ))}
           </SelectContent>
