@@ -107,14 +107,14 @@ export function EventCard({ event }: EventCardProps) {
           {/* Meta Row */}
           <div className="flex items-center text-sm text-muted-foreground mb-3">
             <span className="font-medium">
-              {event.venue?.name || event.venueName}
+              {event.venue?.name}
             </span>
-            {((event.venue?.addressShort || event.venue?.city) || (event.addressShort || event.city)) && (
+            {((event.venue?.addressShort || event.venue?.city)) && (
               <>
                 <span className="mx-2">·</span>
                 <span className="flex items-center">
                   <MapPin className="w-3 h-3 mr-1" />
-                  {event.venue?.addressShort || event.venue?.city || event.addressShort || event.city}
+                  {event.venue?.addressShort || event.venue?.city}
                 </span>
               </>
             )}
