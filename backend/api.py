@@ -1,9 +1,9 @@
-from datetime import datetime
+if from datetime import datetime
 from typing import Optional, List
 from fastapi import FastAPI, Query
 from pydantic import BaseModel
 from sqlalchemy import text
-from db import run_sql
+from db_simple import run_sql
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID
 
@@ -88,6 +88,10 @@ where (:max_distance is null or distance_mi is null or distance_mi <= :max_dista
         order_clause = "order by start_at desc"
     elif rank_by == "distance":
         order_clause = "order by distance_mi asc nulls last"
+    elif rank_by == "title_asc":
+        order_clause = "order by title asc"
+    elif rank_by == "title_desc":
+        order_clause = "order by title desc"
     else:  # default to score
         order_clause = "order by score desc"
 
@@ -123,8 +127,9 @@ def get_total_count(params: dict, rank_by: str) -> int:
     where (:max_distance is null or distance_mi is null or distance_mi <= :max_distance)
     """
 
-    result = run_sql(text(count_sql), params).mappings().first()
-    return result["total"] if result else 0
+    result = run_sql(text(count_sql), params)
+    row = result.first()
+    return row[0] if row else 0
 
 @app.get("/events", response_model=EventsResponse)
 def list_events(
@@ -136,7 +141,7 @@ def list_events(
     distance_mi:Optional[int]      = Query(None, ge=0),
     page:       int                = Query(1, ge=1),
     page_size:  int                = Query(20, ge=1, le=100),
-    rank_by:    str                = Query("score", description="Ranking method: 'score', 'date_asc', 'date_desc', 'distance'")
+    rank_by:    str                = Query("score", description="Ranking method: 'score', 'date_asc', 'date_desc', 'distance', 'title_asc', 'title_desc'")
 ):
     params = {
         "start_at": date_start,
@@ -154,7 +159,8 @@ def list_events(
 
     # Get the appropriate SQL query based on ranking method
     sql_query = get_sql_query(rank_by)
-    rows = run_sql(text(sql_query), params).mappings().all()
+    result = run_sql(text(sql_query), params)
+    rows = result.fetchall()
 
     # Calculate total pages
     total_pages = (total_count + page_size - 1) // page_size  # Ceiling division
