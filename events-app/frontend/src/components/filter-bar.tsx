@@ -15,7 +15,7 @@ export interface FilterBarProps {
     datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
     categories?: Category[];
     distance?: 5 | 10 | 25 | 50 | undefined;
-    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance';
+    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance' | 'title_asc' | 'title_desc';
   };
   onChange?: (next: FilterBarProps['value']) => void;
   onClear?: () => void;
@@ -34,7 +34,9 @@ const rankingOptions = [
   { value: 'score', label: 'Recommended' },
   { value: 'date_asc', label: 'Date (Earliest First)' },
   { value: 'date_desc', label: 'Date (Latest First)' },
-  { value: 'distance', label: 'Distance (Closest First)' }
+  { value: 'distance', label: 'Distance (Closest First)' },
+  { value: 'title_asc', label: 'Name (A-Z)' },
+  { value: 'title_desc', label: 'Name (Z-A)' }
 ];
 
 const distances = [
@@ -107,7 +109,8 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
 
   const activeFiltersCount = (value.categories?.length || 0) +
     (value.datePreset && value.datePreset !== 'All' ? 1 : 0) +
-    (value.distance ? 1 : 0);
+    (value.distance ? 1 : 0) +
+    (value.rankBy && value.rankBy !== 'score' ? 1 : 0);
 
   const FilterContent = () => (
     <div className="space-y-4">
@@ -191,10 +194,10 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
           <SelectTrigger className="w-full">
             <SelectValue placeholder="Select ranking" />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="min-w-[200px]">
             {rankingOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
+              <SelectItem key={option.value} value={option.value} className="text-left justify-start cursor-pointer">
+                <span className="text-left font-normal">{option.label}</span>
               </SelectItem>
             ))}
           </SelectContent>
@@ -219,7 +222,7 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     <div className="bg-white/50 backdrop-blur-sm border border-border/50 rounded-card p-4 mb-8">
       {/* Desktop Layout */}
       <div className="hidden md:block">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-4">
           {/* Date Preset */}
           <div>
             <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
@@ -290,6 +293,28 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
               </SelectContent>
             </Select>
           </div>
+
+          {/* Ranking */}
+          <div>
+            <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
+              Sort by
+            </label>
+            <Select value={value.rankBy || 'score'} onValueChange={(rankBy) => onChange?.({ ...value, rankBy: rankBy as FilterBarProps['value']['rankBy'] })}>
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder="Select ranking" />
+              </SelectTrigger>
+              <SelectContent>
+                {rankingOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    <div className="flex flex-col">
+                      <span className="font-medium">{option.label}</span>
+                      <span className="text-xs text-muted-foreground">{option.description}</span>
+                    </div>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         {/* Active Filters */}
@@ -315,6 +340,13 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                 className={`text-xs border transition-colors ${getDistanceBadgeStyle(value.distance)}`}
               >
                 &lt;{value.distance} mi
+              </Badge>
+            )}
+            {value.rankBy && value.rankBy !== 'score' && (
+              <Badge
+                className="text-xs border transition-colors bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
+              >
+                Sort: {rankingOptions.find(opt => opt.value === value.rankBy)?.label || value.rankBy}
               </Badge>
             )}
             <Button
@@ -379,6 +411,13 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                 className={`text-xs border transition-colors ${getDistanceBadgeStyle(value.distance)}`}
               >
                 &lt;{value.distance} mi
+              </Badge>
+            )}
+            {value.rankBy && value.rankBy !== 'score' && (
+              <Badge
+                className="text-xs border transition-colors bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
+              >
+                Sort: {rankingOptions.find(opt => opt.value === value.rankBy)?.label || value.rankBy}
               </Badge>
             )}
           </div>

@@ -43,7 +43,6 @@ export function SiteHeader() {
               Create account
             </Button>
             <Avatar className="h-8 w-8">
-              <AvatarImage src="/placeholder-avatar.jpg" alt="User avatar" />
               <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
                 <User className="h-4 w-4" />
               </AvatarFallback>
@@ -79,7 +78,6 @@ export function SiteHeader() {
                     </Button>
                     <div className="flex items-center space-x-3">
                       <Avatar className="h-8 w-8">
-                        <AvatarImage src="/placeholder-avatar.jpg" alt="User avatar" />
                         <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
                           <User className="h-4 w-4" />
                         </AvatarFallback>
