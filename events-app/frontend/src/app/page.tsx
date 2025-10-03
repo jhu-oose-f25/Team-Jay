@@ -24,7 +24,7 @@ export default function Home() {
     datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
     categories?: Category[];
     distance?: 5 | 10 | 25 | 50 | undefined;
-    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance';
+    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance' | 'title_asc' | 'title_desc';
   }>({
     datePreset: 'All',
     categories: [],
