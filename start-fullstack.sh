@@ -26,7 +26,7 @@ trap cleanup SIGINT SIGTERM
 
 echo "🐍 Starting Python backend..."
 cd backend
-python api.py &
+uvicorn api:app --host 0.0.0.0 --port 8000 &
 BACKEND_PID=$!
 cd ..
 
