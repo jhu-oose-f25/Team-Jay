@@ -38,13 +38,39 @@ export function EventCard({ event }: EventCardProps) {
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
-    const day = date.toLocaleDateString('en-US', { weekday: 'short' });
+    const now = new Date();
+
     const time = date.toLocaleTimeString('en-US', {
       hour: 'numeric',
       minute: '2-digit',
       hour12: true
     });
-    return `${day} • ${time}`;
+
+    // Get start of current week (Monday)
+    const startOfWeek = new Date(now);
+    const dayOfWeek = now.getDay();
+    const daysToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek; // Sunday = 0, so go back 6 days
+    startOfWeek.setDate(now.getDate() + daysToMonday);
+    startOfWeek.setHours(0, 0, 0, 0);
+
+    // Get end of current week (Sunday)
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(startOfWeek.getDate() + 6);
+    endOfWeek.setHours(23, 59, 59, 999);
+
+    // If event is within current week (Monday to Sunday), show day of week
+    if (date >= startOfWeek && date <= endOfWeek) {
+      const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'long' });
+      return `${dayOfWeek} • ${time}`;
+    } else {
+      // For events outside current week, show full date
+      const fullDate = date.toLocaleDateString('en-US', {
+        month: 'numeric',
+        day: 'numeric',
+        year: 'numeric'
+      });
+      return `${fullDate} • ${time}`;
+    }
   };
 
   const formatDistance = (miles?: number) => {
@@ -107,14 +133,14 @@ export function EventCard({ event }: EventCardProps) {
           {/* Meta Row */}
           <div className="flex items-center text-sm text-muted-foreground mb-3">
             <span className="font-medium">
-              {event.venue?.name || event.venueName}
+              {event.venue?.name}
             </span>
-            {((event.venue?.addressShort || event.venue?.city) || (event.addressShort || event.city)) && (
+            {((event.venue?.addressShort || event.venue?.city)) && (
               <>
                 <span className="mx-2">·</span>
                 <span className="flex items-center">
                   <MapPin className="w-3 h-3 mr-1" />
-                  {event.venue?.addressShort || event.venue?.city || event.addressShort || event.city}
+                  {event.venue?.addressShort || event.venue?.city}
                 </span>
               </>
             )}
