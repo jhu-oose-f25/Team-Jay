@@ -1,4 +1,4 @@
-import { EventItem } from '@/types/event';
+import { EventItem, Category } from '@/types/event';
 import eventsData from '@/mocks/events.json';
 
 // Enhanced ranking algorithm for better event discovery
@@ -41,7 +41,7 @@ function calculateEventScore(event: any): number {
   return popularityScore + recencyScore + engagementScore + accessibilityScore + trustScore + categoryBonus;
 }
 
-export async function fetchEventsMock(page = 1, pageSize = 12): Promise<{items: EventItem[], total: number}> {
+export async function fetchEventsMock(page = 1, pageSize = 12): Promise<{items: EventItem[], total: number, totalPages: number}> {
   // Simulate API delay
   await new Promise(resolve => setTimeout(resolve, 300));
 
@@ -66,8 +66,33 @@ export async function fetchEventsMock(page = 1, pageSize = 12): Promise<{items: 
   const endIndex = startIndex + pageSize;
   const items = sortedEvents.slice(startIndex, endIndex);
 
+  // Convert mock data to EventItem format
+  const convertedItems = items.map(item => ({
+    id: item.id,
+    title: item.title,
+    startAt: item.startAt,
+    endAt: item.endAt,
+    venue: {
+      id: `venue-${item.id}`,
+      name: item.venueName,
+      address: item.venueName,
+      city: item.city,
+      state: 'MD'
+    },
+    organizer: {
+      id: `org-${item.id}`,
+      name: 'Event Organizer'
+    },
+    distanceMiles: item.distanceMiles,
+    categories: item.categories as Category[],
+    thumbnailUrl: item.thumbnailUrl,
+    popularity: item.popularity,
+    reasonBlurb: item.reasonBlurb
+  }));
+
   return {
-    items: items as EventItem[],
-    total: sortedEvents.length
+    items: convertedItems,
+    total: sortedEvents.length,
+    totalPages: Math.ceil(sortedEvents.length / pageSize)
   };
 }
