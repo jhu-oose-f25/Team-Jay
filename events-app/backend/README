@@ -1,4 +1,4 @@
-temporarily backend deployed locally via uvicorn backend.api:app --reload --port 8000
+temporarily backend deployed locally via uvicorn api:app --reload --port 8000
 API endpoints examples:
 "http://localhost:8000/events?distance_mi=10&page_size=5"
-"http://localhost:8000/events" 
+"http://localhost:8000/events"

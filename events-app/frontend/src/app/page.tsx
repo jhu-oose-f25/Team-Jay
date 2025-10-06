@@ -24,10 +24,12 @@ export default function Home() {
     datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
     categories?: Category[];
     distance?: 5 | 10 | 25 | 50 | undefined;
+    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance' | 'title_asc' | 'title_desc';
   }>({
     datePreset: 'All',
     categories: [],
-    distance: undefined
+    distance: undefined,
+    rankBy: 'score'
   });
 
   const loadEvents = useCallback(async (pageNum: number) => {
@@ -39,70 +41,34 @@ export default function Home() {
       try {
         console.log('Trying backend API for events');
         const dateFilters = getDateFilters();
-        
-        // Handle multiple categories by fetching all and filtering client-side if needed
-        let allEvents: EventItem[] = [];
-        
-        if (filters.categories && filters.categories.length > 0) {
-          // Fetch events for each category and combine them
-          const categoryResults = await Promise.all(
-            filters.categories.map(category =>
-              fetchEventsFromAPI(pageNum, 50, { // Fetch more to account for overlap
-                dateStart: dateFilters.start,
-                dateEnd: dateFilters.end,
-                category: category,
-                distanceMi: filters.distance,
-                lat: 39.3302, // JHU coordinates
-                lon: -76.6219
-              })
-            )
-          );
-          
-          // Combine and deduplicate events by ID
-          const eventMap = new Map<string, EventItem>();
-          categoryResults.forEach(result => {
-            result.items.forEach(event => {
-              eventMap.set(event.id, event);
-            });
-          });
-          
-          allEvents = Array.from(eventMap.values());
-          
-          // Sort by popularity (same as backend would do)
-          allEvents.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
-          
-          // Paginate the combined results
-          const startIndex = (pageNum - 1) * 12;
-          const paginatedEvents = allEvents.slice(startIndex, startIndex + 12);
-          
-          setEvents(paginatedEvents);
-          setTotalPages(Math.ceil(allEvents.length / 12));
-        } else {
-          // No category filter, fetch normally
-          const result = await fetchEventsFromAPI(pageNum, 12, {
-            dateStart: dateFilters.start,
-            dateEnd: dateFilters.end,
-            distanceMi: filters.distance,
-            lat: 39.3302, // JHU coordinates
-            lon: -76.6219
-          });
-          
-          setEvents(result.items);
-          const totalEvents = result.total || 1000;
-          const calculatedTotalPages = Math.ceil(totalEvents / 12);
-          setTotalPages(calculatedTotalPages);
-        }
+        const result = await fetchEventsFromAPI(pageNum, 9, {
+          dateStart: dateFilters.start,
+          dateEnd: dateFilters.end,
+          category: filters.categories?.[0], // Use first category for now
+          distanceMi: filters.distance,
+          lat: 39.3302, // JHU coordinates
+          lon: -76.6219,
+          rankBy: filters.rankBy
+        });
 
         // Set backend as connected
         setBackendConnected(true);
+
+        // Use the total pages from the API response
+        const calculatedTotalPages = result.totalPages || Math.ceil(result.total / 9);
+        console.log(`Backend total events: ${result.total}, Total pages: ${calculatedTotalPages}`);
+        setTotalPages(calculatedTotalPages);
+        console.log(`Set totalPages to: ${calculatedTotalPages}`);
+
+        setEvents(result.items);
         setCurrentPage(pageNum);
       } catch (apiError) {
         console.log('Backend API failed, using mock data:', apiError);
         setBackendConnected(false);
 
         // Use mock data as fallback
-        const result = await fetchEventsMock(pageNum, 12);
-        setTotalPages(Math.ceil(result.total / 12));
+        const result = await fetchEventsMock(pageNum, 9);
+        setTotalPages(Math.ceil(result.total / 9));
         setEvents(result.items);
         setCurrentPage(pageNum);
       }
@@ -226,7 +192,8 @@ export default function Home() {
     setFilters({
       datePreset: 'All',
       categories: [],
-      distance: undefined
+      distance: undefined,
+      rankBy: 'score'
     });
   };
 
@@ -239,7 +206,7 @@ export default function Home() {
     if (events.length > 0) {
       loadEvents(1);
     }
-  }, [filters.datePreset, filters.categories, filters.distance]);
+  }, [filters.datePreset, filters.categories, filters.distance, filters.rankBy]);
 
   if (error) {
     return (
@@ -293,7 +260,7 @@ export default function Home() {
               </span>
               <span className="text-muted-foreground">•</span>
               <span className="text-muted-foreground">
-                {currentPage} of {totalPages}
+                {currentPage} of {totalPages} ({totalPages} total pages)
               </span>
             </div>
           )}
@@ -329,7 +296,7 @@ export default function Home() {
 
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted-foreground">
-              Page {currentPage} of {totalPages}
+              Page {currentPage} of {totalPages} ({totalPages} total pages)
             </span>
           </div>
 
