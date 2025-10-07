@@ -2,7 +2,13 @@ import os
 import requests
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
-from db import run_sql
+
+try:
+    # When executed as part of the backend package (preferred).
+    from .db import run_sql  # type: ignore[no-redef]
+except ImportError:
+    # Fallback for running the script directly (python backend/ingest_ticketmaster.py).
+    from db import run_sql  # type: ignore[no-redef]
 
 TM_KEY = os.getenv("TM_API_KEY")
 BASE = "https://app.ticketmaster.com/discovery/v2/events.json"
