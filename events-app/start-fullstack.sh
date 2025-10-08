@@ -25,21 +25,26 @@ cleanup() {
 trap cleanup SIGINT SIGTERM
 
 echo "🐍 Starting Python backend..."
-cd backend
-uvicorn api:app --host 0.0.0.0 --port 8000 &
+# Ensure the repo root is importable so `import backend` works
+export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
+# Use the venv's python to launch uvicorn
+python -m uvicorn backend.api:app --host 0.0.0.0 --port 8000 &
 BACKEND_PID=$!
-cd ..
 
 # Wait for backend to start
 echo "⏳ Waiting for backend to start..."
-sleep 3
-
-# Check if backend is running
-if curl -s http://localhost:8000/healthz > /dev/null 2>&1; then
+for i in {1..20}; do
+  if curl -sSf http://127.0.0.1:8000/healthz >/dev/null; then
     echo "✅ Backend is running at http://localhost:8000"
-else
-    echo "❌ Backend failed to start"
-    exit 1
+    break
+  fi
+  sleep 0.5
+done
+
+# If healthcheck still fails, bail
+if ! curl -sSf http://127.0.0.1:8000/healthz >/dev/null; then
+  echo "❌ Backend failed to start"
+  exit 1
 fi
 
 echo ""

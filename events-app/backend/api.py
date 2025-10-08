@@ -3,7 +3,7 @@ from typing import Optional, List, Dict, Any, Literal
 from fastapi import FastAPI, Query, HTTPException, Header
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
-from .db import run_sql, engine
+from backend.db import run_sql, engine
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
