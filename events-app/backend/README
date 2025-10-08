@@ -2,3 +2,48 @@ temporarily backend deployed locally via uvicorn api:app --reload --port 8000
 API endpoints examples:
 "http://localhost:8000/events?distance_mi=10&page_size=5"
 "http://localhost:8000/events"
+
+
+
+
+API cheatsheet
+Health
+curl http://localhost:8000/healthz
+
+Create a profile
+PROFILE_ID=$(curl -s -X POST http://localhost:8000/profiles \
+  -H "Content-Type: application/json" -d '{"username":"demo"}' \
+  | jq -r .id)
+echo $PROFILE_ID
+
+Set interests
+curl -s -X PUT "http://localhost:8000/profiles/$PROFILE_ID/interests" \
+  -H "Content-Type: application/json" \
+  --data-binary '{"items":[{"slug":"music","weight":1.0},{"slug":"arts","weight":0.6}]}' \
+  | jq .
+
+Get interests
+curl -s "http://localhost:8000/profiles/$PROFILE_ID/interests" | jq .
+
+Personalized events
+
+strategy=classic|bandit (defaults to bandit when profile_id is provided)
+
+explain=true adds short “why” reasons
+
+page_size capped at 50
+
+curl -s "http://localhost:8000/events?profile_id=$PROFILE_ID&strategy=classic&explain=true&page_size=10" \
+  | jq '.items[0:5] | .[] | {score, title, explanations}'
+
+Run the tiny unit test
+pip install pytest
+python -m pytest -q backend/tests/test_ranking.py
+
+Notes / tips
+
+Times are UTC in responses.
+
+If bandit state is missing, the API falls back to classic scoring.
+
+When using curl on zsh, keep JSON bodies single-quoted and prefer --data-binary to avoid shell expansion.
