@@ -12,8 +12,9 @@ from backend.bandit import (
     INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
     ensure_bandit_state, load_linucb_state,
     build_features, classic_score, linucb_score, build_explanations,
-    # NEW:
-    fetch_feedback_interest_map, feedback_score_for_event
+
+    fetch_feedback_interest_map, feedback_score_for_event,
+    process_feedback_learning
 )
 
 
@@ -577,6 +578,256 @@ def get_profile_interests(
         UserInterestOut(slug=r["slug"] or "", name=r["name"], weight=float(r["weight"])) for r in rows
     ]
     return UserInterestsResponse(interests=interests)
+
+
+
+class FeedbackCreate(BaseModel):
+    """Request body for creating/updating feedback"""
+    profile_id: UUID = Field(..., description="Profile ID")
+    event_id: UUID = Field(..., description="Event ID")
+    rating: int = Field(..., ge=1, le=5, description="Rating from 1 to 5 stars")
+    review_text: Optional[str] = Field(None, max_length=1000, description="Optional review text")
+    would_recommend: Optional[bool] = Field(None, description="Whether user would recommend this event")
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "profile_id": "123e4567-e89b-12d3-a456-426614174000",
+                    "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                    "rating": 4,
+                    "review_text": "Great event, would recommend!",
+                    "would_recommend": True
+                }
+            ]
+        }
+    }
+
+
+class FeedbackResponse(BaseModel):
+    """Response for feedback creation/update"""
+    id: UUID
+    profile_id: UUID
+    event_id: UUID
+    rating: int
+    review_text: Optional[str] = None
+    would_recommend: Optional[bool] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "123e4567-e89b-12d3-a456-426614174002",
+                    "profile_id": "123e4567-e89b-12d3-a456-426614174000",
+                    "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                    "rating": 4,
+                    "review_text": "Great event, would recommend!",
+                    "would_recommend": True,
+                    "created_at": "2024-01-15T10:30:00Z",
+                    "updated_at": "2024-01-15T10:30:00Z"
+                }
+            ]
+        }
+    }
+
+
+class FeedbackItem(BaseModel):
+    """Individual feedback item for GET response"""
+    id: UUID
+    event_id: UUID
+    event_title: str
+    rating: int
+    review_text: Optional[str] = None
+    would_recommend: Optional[bool] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "123e4567-e89b-12d3-a456-426614174002",
+                    "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                    "event_title": "Baltimore Music Festival",
+                    "rating": 4,
+                    "review_text": "Great event, would recommend!",
+                    "would_recommend": True,
+                    "created_at": "2024-01-15T10:30:00Z",
+                    "updated_at": "2024-01-15T10:30:00Z"
+                }
+            ]
+        }
+    }
+
+
+class FeedbackListResponse(BaseModel):
+    """Response containing list of feedback items"""
+    items: List[FeedbackItem]
+    total: int
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174002",
+                            "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                            "event_title": "Baltimore Music Festival",
+                            "rating": 4,
+                            "comment": "Great event, would recommend!",
+                            "created_at": "2024-01-15T10:30:00Z",
+                            "updated_at": "2024-01-15T10:30:00Z"
+                        }
+                    ],
+                    "total": 1
+                }
+            ]
+        }
+    }
+
+
+@app.post("/feedback", response_model=FeedbackResponse, status_code=200, tags=["Feedback"])
+def create_or_update_feedback(feedback_data: FeedbackCreate):
+    """
+    Create or update feedback for an event.
+    
+    Upserts feedback with validation of rating range and unique constraint.
+    Triggers learning updates for user preferences and bandit algorithm.
+    """
+    try:
+        # Verify profile exists
+        profile_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": feedback_data.profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
+
+        # Verify event exists
+        event_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+            {"eid": feedback_data.event_id},
+        ).fetchone()
+        if not event_check:
+            raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
+
+        # Upsert feedback
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
+                VALUES (gen_random_uuid(), :pid, :eid, :rating, :review_text, :would_recommend, now(), now())
+                ON CONFLICT (profile_id, event_id)
+                DO UPDATE SET 
+                    rating = EXCLUDED.rating,
+                    review_text = EXCLUDED.review_text,
+                    would_recommend = EXCLUDED.would_recommend,
+                    updated_at = now()
+                RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
+            """),
+            {
+                "pid": feedback_data.profile_id,
+                "eid": feedback_data.event_id,
+                "rating": feedback_data.rating,
+                "review_text": feedback_data.review_text,
+                "would_recommend": feedback_data.would_recommend,
+            },
+        ).fetchone()
+
+        if not result:
+            raise HTTPException(status_code=500, detail="Failed to create/update feedback")
+
+        try:
+            process_feedback_learning(
+                profile_id=feedback_data.profile_id,
+                event_id=feedback_data.event_id,
+                rating=feedback_data.rating
+            )
+        except Exception as e:
+            # Log the error but don't fail the feedback submission
+            print(f"Warning: Learning update failed: {e}")
+
+        return FeedbackResponse(
+            id=result[0],
+            profile_id=result[1],
+            event_id=result[2],
+            rating=result[3],
+            review_text=result[4],
+            would_recommend=result[5],
+            created_at=result[6],
+            updated_at=result[7],
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to process feedback: {str(e)}")
+
+
+@app.get("/feedback", response_model=FeedbackListResponse, tags=["Feedback"])
+def get_feedback(
+    profile_id: UUID = Query(..., description="Profile ID to get feedback for"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum number of items to return"),
+):
+    """
+    Get recent feedback ratings for a profile.
+    
+    Returns feedback items sorted by newest first, including event details.
+    Used for QA/UI display of user's feedback history.
+    """
+    try:
+        # Verify profile exists
+        profile_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
+
+        # Get feedback with event titles, sorted by newest first
+        rows = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
+                       f.would_recommend, f.created_at, f.updated_at
+                FROM feedback f
+                JOIN events e ON e.id = f.event_id
+                WHERE f.profile_id = :pid
+                ORDER BY f.created_at DESC
+                LIMIT :limit
+            """),
+            {"pid": profile_id, "limit": limit},
+        ).mappings().all()
+
+        # Get total count for this profile
+        total_count = run_sql(
+            text("set search_path=app,public; SELECT COUNT(*) FROM feedback WHERE profile_id = :pid"),
+            {"pid": profile_id},
+        ).scalar_one()
+
+        items = [
+            FeedbackItem(
+                id=r["id"],
+                event_id=r["event_id"],
+                event_title=r["event_title"],
+                rating=r["rating"],
+                review_text=r["review_text"],
+                would_recommend=r["would_recommend"],
+                created_at=r["created_at"],
+                updated_at=r["updated_at"],
+            )
+            for r in rows
+        ]
+
+        return FeedbackListResponse(items=items, total=total_count)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get feedback: {str(e)}")
 
 
 # Run with uvicorn if executed directly
