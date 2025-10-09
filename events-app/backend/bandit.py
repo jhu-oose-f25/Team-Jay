@@ -355,3 +355,183 @@ def build_explanations(
             reasons.append("You liked similar events")
 
     return reasons
+
+
+def update_user_interests_from_feedback(
+    profile_id: UUID,
+    event_id: UUID,
+    rating: int,
+    learning_rate: float = 0.1
+) -> None:
+    """
+    Update user interest weights based on feedback.
+    
+    Calculates feedback delta from rating and updates user interest weights
+    based on event interest weights. Only creates new interests for positive feedback.
+    """
+    # Calculate feedback delta: (rating-3)/2 ∈ [-1,1]
+    delta = (rating - 3) / 2.0
+    
+    # Get event interests for this event
+    event_interests = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT ei.interest_id, ei.weight, i.slug
+            FROM event_interests ei
+            JOIN interests i ON i.id = ei.interest_id
+            WHERE ei.event_id = :event_id
+        """),
+        {"event_id": event_id}
+    ).mappings().all()
+    
+    if not event_interests:
+        return
+    
+    # Update each interest weight
+    for ei in event_interests:
+        interest_id = ei["interest_id"]
+        event_weight = float(ei["weight"])
+        
+        # Get current user interest weight (0 if not exists)
+        current_weight = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT weight FROM user_interests 
+                WHERE profile_id = :pid AND interest_id = :iid
+            """),
+            {"pid": profile_id, "iid": interest_id}
+        ).scalar_one_or_none()
+        
+        if current_weight is None:
+            current_weight = 0.0
+        
+        # Calculate new weight: old + α*Δ*event_weight
+        weight_update = learning_rate * delta * event_weight
+        new_weight = max(0.0, min(1.0, current_weight + weight_update))
+        
+        # Only insert/update if there's a positive change or if we're creating a new entry
+        if new_weight > current_weight or current_weight == 0.0:
+            run_sql(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                    VALUES (gen_random_uuid(), :pid, :iid, :weight, now())
+                    ON CONFLICT (profile_id, interest_id)
+                    DO UPDATE SET 
+                        weight = EXCLUDED.weight
+                """),
+                {"pid": profile_id, "iid": interest_id, "weight": new_weight}
+            )
+
+
+def update_bandit_state_from_feedback(
+    profile_id: UUID,
+    event_id: UUID,
+    rating: int
+) -> None:
+    """
+    Update bandit algorithm state based on feedback.
+    
+    Builds feature vector for the event and updates the LinUCB matrices
+    A and B with the new feedback information.
+    """
+    # Ensure bandit state exists
+    ensure_bandit_state(profile_id)
+    
+    # Get current A, B matrices
+    row = run_sql(
+        text("set search_path=app,public; SELECT dim, A, B FROM bandit_state WHERE profile_id = :pid"),
+        {"pid": profile_id}
+    ).mappings().first()
+    
+    if not row:
+        return
+    
+    A_json = row["a"]
+    B_json = row["b"]
+    A_list, B_list = _extract_A_B(A_json, B_json)
+    
+    # Convert to numpy arrays
+    A = np.array(A_list, dtype=float)
+    B = np.array(B_list, dtype=float)
+    
+    # Build feature vector for this event
+    profile_vec = load_profile_vector(profile_id)
+    event_vec = load_event_interest_matrix([event_id]).get(str(event_id), {})
+    
+    # Get event details for recency and distance
+    event_details = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT start_at, city, venue_name
+            FROM events 
+            WHERE id = :event_id
+        """),
+        {"event_id": event_id}
+    ).mappings().first()
+    
+    if not event_details:
+        return
+    
+    # Calculate recency (hours until event)
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    start_at = event_details["start_at"]
+    if start_at.tzinfo is None:
+        start_at = start_at.replace(tzinfo=timezone.utc)
+    recency_hours = (start_at - now).total_seconds() / 3600.0
+    
+    # Calculate distance (simplified)
+    distance = None
+    if event_details["city"] == "Baltimore":
+        distance = 0.5
+    elif "towson" in event_details["city"].lower():
+        distance = 5.2
+    else:
+        distance = 10.0
+    
+    # Build 8-dimensional feature vector
+    features = build_features(profile_vec, event_vec, recency=recency_hours, distance=distance)
+    f = np.array(features, dtype=float).reshape(-1, 1)
+    
+    # Calculate reward: r = (rating-1)/4 ∈ [0,1]
+    reward = (rating - 1) / 4.0
+    
+    # Update A and B matrices
+    A_new = A + f @ f.T
+    B_new = B + reward * f.flatten()
+    
+    # Store updated matrices back to database
+    run_sql(
+        text("""
+            set search_path=app,public;
+            UPDATE bandit_state 
+            SET A = :A, B = :B, updated_at = now()
+            WHERE profile_id = :pid
+        """),
+        {
+            "pid": profile_id,
+            "A": json.dumps(A_new.tolist()),
+            "B": json.dumps(B_new.tolist())
+        }
+    )
+
+
+def process_feedback_learning(
+    profile_id: UUID,
+    event_id: UUID,
+    rating: int,
+    learning_rate: float = 0.1
+) -> None:
+    """
+    Process feedback learning updates in a transaction.
+    
+    Updates both user interests and bandit state based on feedback
+    in a single database transaction for consistency.
+    """
+    with engine.begin() as conn:
+        # Update user interests based on feedback
+        update_user_interests_from_feedback(profile_id, event_id, rating, learning_rate)
+        
+        # Update bandit algorithm state
+        update_bandit_state_from_feedback(profile_id, event_id, rating)
