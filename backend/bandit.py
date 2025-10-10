@@ -8,7 +8,7 @@ import os, json
 import numpy as np
 from sqlalchemy import text
 
-from backend.db import run_sql, engine
+from db import run_sql, engine
 
 
 # Fixed order for the 6 interest dims
@@ -242,7 +242,7 @@ from math import exp
 from typing import Dict, List, Tuple
 from uuid import UUID
 from sqlalchemy import text
-from backend.db import run_sql, engine
+from db import run_sql, engine
 
 
 def _get_float(name: str, default: float) -> float:

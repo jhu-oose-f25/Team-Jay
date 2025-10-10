@@ -1,5 +1,8 @@
 # tests/test_ranking.py
-from backend.bandit import classic_score
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bandit import classic_score
 
 def test_classic_scoring_synthetic():
     profile = {"music": 1.0, "arts": 0.6, "tech": 0.0}
