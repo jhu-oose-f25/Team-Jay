@@ -3,6 +3,9 @@ Simple direct test of API functions without needing to run server
 Tests the core logic of Person B tasks
 """
 
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from api import app
 from fastapi.testclient import TestClient
 from uuid import uuid4
