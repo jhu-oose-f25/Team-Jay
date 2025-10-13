@@ -10,7 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Loader2, Save, RefreshCw } from 'lucide-react';
 
 interface InterestPreference {
-  slug: string;
+  slug?: string;
   id: string;
   name: string;
   weight: number;
@@ -27,10 +27,20 @@ export function InterestsPicker() {
   // Initialize preferences from available interests and user preferences
   useEffect(() => {
     if (interests.length > 0) {
-      const userInterestMap = new Map(userInterests.map(ui => [ui.slug, ui]));
-      
+      const userInterestMap = new Map<string, (typeof userInterests)[number]>();
+      userInterests.forEach(ui => {
+        if (ui.id) {
+          userInterestMap.set(ui.id, ui);
+        }
+        if (ui.slug) {
+          userInterestMap.set(ui.slug, ui);
+        }
+      });
+
       const initialPreferences: InterestPreference[] = interests.map(interest => {
-        const userInterest = userInterestMap.get(interest.slug);
+        const userInterest =
+          userInterestMap.get(interest.id) ??
+          (interest.slug ? userInterestMap.get(interest.slug) : undefined);
         return {
           slug: interest.slug,
           id: interest.id,
@@ -67,15 +77,15 @@ export function InterestsPicker() {
       setIsSaving(true);
       setSaveError(null);
 
-      const selectedPreferences = preferences
-        .filter(p => p.selected && p.weight > 0)
-        .map(p => ({ 
-          slug: p.slug || undefined, 
-          id: p.slug ? undefined : p.id, 
-          weight: p.weight 
+      const allPreferences = preferences
+        .filter(p => p.slug || p.id)
+        .map(p => ({
+          slug: p.slug ?? undefined,
+          id: p.id ?? undefined,
+          weight: p.selected && p.weight > 0 ? p.weight : 0
         }));
 
-      await updateInterests(selectedPreferences);
+      await updateInterests(allPreferences);
       setHasChanges(false);
     } catch {
       setSaveError('Failed to save preferences. Please try again.');
@@ -85,9 +95,19 @@ export function InterestsPicker() {
   };
 
   const handleReset = () => {
-    const userInterestMap = new Map(userInterests.map(ui => [ui.slug, ui]));
+    const userInterestMap = new Map<string, (typeof userInterests)[number]>();
+    userInterests.forEach(ui => {
+      if (ui.id) {
+        userInterestMap.set(ui.id, ui);
+      }
+      if (ui.slug) {
+        userInterestMap.set(ui.slug, ui);
+      }
+    });
     setPreferences(prev => prev.map(p => {
-      const userInterest = userInterestMap.get(p.slug);
+      const userInterest =
+        userInterestMap.get(p.id) ??
+        (p.slug ? userInterestMap.get(p.slug) : undefined);
       return {
         ...p,
         weight: userInterest?.weight || 0,

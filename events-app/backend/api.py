@@ -503,19 +503,24 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
     ]
 
 
+
 @app.put("/profiles/{profile_id}/interests", status_code=200, tags=["Profiles", "Interests"])
 def update_profile_interests(
     profile_id: UUID,
     preferences: InterestPreferencesUpdate,
     x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    replace: bool = Query(False, description="If true, replace the entire set: remove interests not in the payload"),
 ):
     """
-    [B3] Set user's interest preferences.
+    - If replace=true: DELETE all existing interests for the profile, then insert only the ones in the payload with weight>0.
+    - If replace=false:
+        * weight>0  -> upsert
+        * weight==0 -> delete that one interest
     """
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-    # Verify profile exists
+    # Ensure profile exists
     profile_check = run_sql(
         text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
         {"pid": effective_profile_id},
@@ -523,43 +528,74 @@ def update_profile_interests(
     if not profile_check:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
 
-    # Process preferences
+    # Resolve incoming interests to IDs
+    resolved: list[tuple[UUID, float]] = []
     for item in preferences.items:
         if item.slug:
-            interest_row = run_sql(
+            row = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
                 {"slug": item.slug},
             ).fetchone()
         elif item.id:
-            interest_row = run_sql(
+            row = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
                 {"id": item.id},
             ).fetchone()
         else:
             raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
 
-        if not interest_row:
+        if not row:
             identifier = item.slug if item.slug else str(item.id)
             raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
 
-        interest_id = interest_row[0]
+        weight = max(0.0, min(1.0, item.weight))
+        resolved.append((row[0], weight))
 
-        # Upsert
+    if replace:
+        # Replace mode: clear everything, then reinsert only >0 weights
         run_sql(
             text("""
                 set search_path=app,public;
-                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at, updated_at)
-                VALUES (gen_random_uuid(), :pid, :iid, :w, now(), now())
-                ON CONFLICT (profile_id, interest_id)
-                DO UPDATE SET
-                    weight = EXCLUDED.weight,
-                    updated_at = now()
+                DELETE FROM user_interests WHERE profile_id = :pid
             """),
-            {"pid": effective_profile_id, "iid": interest_id, "w": item.weight},
-
-
-    )
-
+            {"pid": effective_profile_id},
+        )
+        # Insert the current selection
+        for interest_id, weight in resolved:
+            if weight > 0.0:
+                run_sql(
+                    text("""
+                        set search_path=app,public;
+                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                        ON CONFLICT (profile_id, interest_id)
+                        DO UPDATE SET weight = EXCLUDED.weight
+                    """),
+                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                )
+    else:
+        # Incremental mode: upsert positives, delete zeros
+        for interest_id, weight in resolved:
+            if weight <= 0.0:
+                run_sql(
+                    text("""
+                        set search_path=app,public;
+                        DELETE FROM user_interests
+                        WHERE profile_id = :pid AND interest_id = :iid
+                    """),
+                    {"pid": effective_profile_id, "iid": interest_id},
+                )
+            else:
+                run_sql(
+                    text("""
+                        set search_path=app,public;
+                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                        ON CONFLICT (profile_id, interest_id)
+                        DO UPDATE SET weight = EXCLUDED.weight
+                    """),
+                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                )
 
     return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
 
