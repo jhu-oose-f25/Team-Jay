@@ -213,9 +213,14 @@ export async function getInterests(): Promise<Interest[]> {
   }
 }
 
-export async function updateProfileInterests(profileId: string, preferences: InterestPreferencesUpdate): Promise<void> {
+export async function updateProfileInterests(
+  profileId: string,
+  preferences: InterestPreferencesUpdate,
+  replace: boolean = false
+): Promise<void> {
   try {
-    const response = await fetch(`${API_BASE_URL}/profiles/${profileId}/interests`, {
+    const query = replace ? '?replace=true' : '';
+    const response = await fetch(`${API_BASE_URL}/profiles/${profileId}/interests${query}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -224,7 +229,19 @@ export async function updateProfileInterests(profileId: string, preferences: Int
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to update interests: ${response.status} ${response.statusText}`);
+      let detail = '';
+      try {
+        const data = await response.json();
+        detail = data?.detail ? ` - ${JSON.stringify(data.detail)}` : '';
+      } catch {
+        try {
+          const text = await response.text();
+          detail = text ? ` - ${text}` : '';
+        } catch {
+          // ignore
+        }
+      }
+      throw new Error(`Failed to update interests: ${response.status} ${response.statusText}${detail}`);
     }
   } catch (error) {
     console.error('Error updating interests:', error);
