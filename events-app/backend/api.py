@@ -3,19 +3,29 @@ from typing import Optional, List, Dict, Any, Literal
 from fastapi import FastAPI, Query, HTTPException, Header
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
-from backend.db import run_sql, engine
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
 
-from backend.bandit import (
-    INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
-    ensure_bandit_state, load_linucb_state,
-    build_features, classic_score, linucb_score, build_explanations,
-
-    fetch_feedback_interest_map, feedback_score_for_event,
-    process_feedback_learning
-)
+# Use try/except to support both import styles (for compatibility)
+try:
+    from backend.db import run_sql, engine
+    from backend.bandit import (
+        INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
+        ensure_bandit_state, load_linucb_state,
+        build_features, classic_score, linucb_score, build_explanations,
+        fetch_feedback_interest_map, feedback_score_for_event,
+        process_feedback_learning
+    )
+except ModuleNotFoundError:
+    from db import run_sql, engine
+    from bandit import (
+        INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
+        ensure_bandit_state, load_linucb_state,
+        build_features, classic_score, linucb_score, build_explanations,
+        fetch_feedback_interest_map, feedback_score_for_event,
+        process_feedback_learning
+    )
 
 
 app = FastAPI(
