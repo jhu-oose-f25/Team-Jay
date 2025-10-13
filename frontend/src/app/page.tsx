@@ -1,0 +1,393 @@
+'use client';
+
+import { useState, useEffect, useCallback } from 'react';
+import { EventGrid } from '@/components/event-grid';
+import { FilterBar } from '@/components/filter-bar';
+import { ErrorState } from '@/components/error-state';
+import { Button } from '@/components/ui/button';
+import { fetchEventsFromAPI } from '@/lib/api';
+import { fetchEventsMock } from '@/lib/data';
+import { EventItem, Category } from '@/types/event';
+import { useSearch } from '@/contexts/search-context';
+import { useProfile } from '@/contexts/profile-context';
+import { InterestsPicker } from '@/components/interests-picker';
+
+export default function Home() {
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
+  const [showInterestsPicker, setShowInterestsPicker] = useState(false);
+  const { search } = useSearch();
+  const { profileId, userInterests, isLoading: profileLoading } = useProfile();
+
+  // Filter state
+  const [filters, setFilters] = useState<{
+    datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
+    categories?: Category[];
+    distance?: 5 | 10 | 25 | 50 | undefined;
+    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance' | 'title_asc' | 'title_desc';
+  }>({
+    datePreset: 'All',
+    categories: [],
+    distance: undefined,
+    rankBy: 'score'
+  });
+
+  // Helper function to convert date presets to date ranges
+  const getDateFilters = useCallback(() => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+    switch (filters.datePreset) {
+      case 'Today':
+        return {
+          start: today.toISOString(),
+          end: new Date(today.getTime() + 24 * 60 * 60 * 1000).toISOString()
+        };
+      case 'This Weekend':
+        const saturday = new Date(today);
+        saturday.setDate(today.getDate() + (6 - today.getDay()));
+        const sunday = new Date(saturday);
+        sunday.setDate(saturday.getDate() + 1);
+        return {
+          start: saturday.toISOString(),
+          end: new Date(sunday.getTime() + 24 * 60 * 60 * 1000).toISOString()
+        };
+      case 'Next 7 Days':
+        return {
+          start: today.toISOString(),
+          end: new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString()
+        };
+      default:
+        return {
+          start: today.toISOString(),
+          end: new Date(today.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString()
+        };
+    }
+  }, [filters.datePreset]);
+
+  const loadEvents = useCallback(async (pageNum: number) => {
+    try {
+      setIsLoading(true);
+      setError(null);
+
+      // Try backend API first, fallback to mock data
+      try {
+        console.log('Trying backend API for events');
+        const dateFilters = getDateFilters();
+        const result = await fetchEventsFromAPI(pageNum, 20, {
+          dateStart: dateFilters.start,
+          dateEnd: dateFilters.end,
+          category: filters.categories?.[0], // Use first category for now
+          distanceMi: filters.distance,
+          lat: 39.3302, // JHU coordinates
+          lon: -76.6219,
+          rankBy: filters.rankBy,
+          profileId: profileId || undefined,
+          strategy: profileId ? 'bandit' : 'classic',
+          explain: true
+        });
+
+        // Set backend as connected
+        setBackendConnected(true);
+
+        // Use the total pages from the API response
+        const calculatedTotalPages = result.totalPages || Math.ceil(result.total / 20);
+        console.log(`Backend total events: ${result.total}, Total pages: ${calculatedTotalPages}`);
+        setTotalPages(calculatedTotalPages);
+        console.log(`Set totalPages to: ${calculatedTotalPages}`);
+
+        setEvents(result.items);
+        setCurrentPage(pageNum);
+      } catch (apiError) {
+        console.log('Backend API failed, using mock data:', apiError);
+        setBackendConnected(false);
+
+        // Use mock data as fallback
+        const result = await fetchEventsMock(pageNum, 20);
+        setTotalPages(Math.ceil(result.total / 20));
+        setEvents(result.items);
+        setCurrentPage(pageNum);
+      }
+    } catch (err) {
+      setError('Failed to load events. Please try again.');
+      console.error('Error loading events:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [filters, profileId, getDateFilters, userInterests]);
+
+  const handlePageChange = (newPage: number) => {
+    if (newPage >= 1 && newPage <= totalPages && newPage !== currentPage) {
+      loadEvents(newPage);
+    }
+  };
+
+  const handleRetry = () => {
+    setCurrentPage(1);
+    loadEvents(1);
+  };
+
+  // Filter events based on current filters
+  // Note: If backend is connected, most filtering is done server-side
+  // This frontend filtering is mainly for search and additional client-side filtering
+  const filteredEvents = events.filter((event) => {
+    // Search filter (only if search is active)
+    if (search) {
+      const searchTerm = search.toLowerCase();
+      const matchesSearch =
+        event.title.toLowerCase().includes(searchTerm) ||
+        (event.venue?.name || '').toLowerCase().includes(searchTerm) ||
+        event.categories.some(cat => cat.toLowerCase().includes(searchTerm)) ||
+        ((event.venue?.addressShort || event.venue?.city) &&
+         (event.venue?.addressShort || event.venue?.city)?.toLowerCase().includes(searchTerm)) ||
+        (event.organizer?.name && event.organizer.name.toLowerCase().includes(searchTerm));
+
+      if (!matchesSearch) return false;
+    }
+
+    // Additional client-side filtering only if backend is not connected
+    if (!backendConnected) {
+      // Category filter
+      if (filters.categories && filters.categories.length > 0) {
+        const hasMatchingCategory = event.categories.some(cat =>
+          filters.categories!.includes(cat)
+        );
+        if (!hasMatchingCategory) return false;
+      }
+
+      // Distance filter
+      if (filters.distance && event.distanceMiles) {
+        if (event.distanceMiles > filters.distance) return false;
+      }
+
+      // Date filter (simplified - would need more complex date logic for production)
+      if (filters.datePreset && filters.datePreset !== 'All') {
+        const eventDate = new Date(event.startAt);
+        const now = new Date();
+        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+        switch (filters.datePreset) {
+          case 'Today':
+            const isToday = eventDate.toDateString() === today.toDateString();
+            if (!isToday) return false;
+            break;
+          case 'This Weekend':
+            const dayOfWeek = eventDate.getDay();
+            const isWeekend = dayOfWeek === 0 || dayOfWeek === 6; // Sunday or Saturday
+            if (!isWeekend) return false;
+            break;
+          case 'Next 7 Days':
+            const weekFromNow = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
+            if (eventDate < today || eventDate > weekFromNow) return false;
+            break;
+        }
+      }
+    }
+
+    return true;
+  });
+
+  const handleFilterChange = (newFilters: typeof filters) => {
+    setFilters(newFilters);
+  };
+
+  const handleClearFilters = () => {
+    setFilters({
+      datePreset: 'All',
+      categories: [],
+      distance: undefined,
+      rankBy: 'score'
+    });
+  };
+
+  useEffect(() => {
+    if (!profileLoading) {
+      loadEvents(1);
+    }
+  }, [loadEvents, profileLoading]);
+
+  // Reload events when filters change
+  useEffect(() => {
+    if (events.length > 0 && !profileLoading) {
+      loadEvents(1);
+    }
+  }, [filters.datePreset, filters.categories, filters.distance, filters.rankBy, profileLoading, events.length, loadEvents]);
+
+  // Reload events when interests change
+  useEffect(() => {
+    if (!profileLoading && profileId && userInterests.length > 0) {
+      loadEvents(1);
+    }
+  }, [userInterests, profileLoading, profileId, loadEvents]);
+
+  // Show interests picker if user has no interests set
+  useEffect(() => {
+    if (!profileLoading && profileId && userInterests.length === 0) {
+      setShowInterestsPicker(true);
+    }
+  }, [profileLoading, profileId, userInterests.length]);
+
+  if (error) {
+    return (
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+        <ErrorState onRetry={handleRetry} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+      {/* Interests Picker Modal */}
+      {showInterestsPicker && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-2xl font-bold">Set Your Interests</h2>
+                <Button 
+                  variant="ghost" 
+                  onClick={() => setShowInterestsPicker(false)}
+                  className="text-gray-500 hover:text-gray-700"
+                >
+                  ✕
+                </Button>
+              </div>
+              <InterestsPicker />
+              <div className="flex justify-end mt-6">
+                <Button 
+                  onClick={() => setShowInterestsPicker(false)}
+                  className="px-6"
+                >
+                  Continue to Events
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Header Section */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between mb-8 gap-4">
+        {/* Title Section */}
+        <div className="flex-1">
+          <h1 className="font-display font-bold text-3xl md:text-4xl text-[var(--fg)] mb-2">
+            {profileId && userInterests.length > 0 ? 'Your Personalized Events' : 'Discover Amazing Events'}
+          </h1>
+          <p className="text-lg text-muted-foreground">
+            {profileId && userInterests.length > 0 
+              ? 'Events tailored to your interests' 
+              : 'Find the best events happening in Baltimore'
+            }
+          </p>
+        </div>
+
+        {/* Active Filters and Status */}
+        <div className="flex flex-col lg:items-end gap-3">
+          {/* Interests Management */}
+          {profileId && (
+            <div className="flex gap-2">
+              <Button 
+                variant="outline" 
+                size="sm"
+                onClick={() => setShowInterestsPicker(true)}
+              >
+                {userInterests.length > 0 ? 'Update Interests' : 'Set Interests'}
+              </Button>
+            </div>
+          )}
+
+          {/* Active Filter Tags */}
+          <div className="flex flex-wrap gap-2 justify-center lg:justify-end">
+            {filters.datePreset && filters.datePreset !== 'All' && (
+              <span className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-[#f59e0b]/10 text-[#d97706] border border-[#f59e0b]/20">
+                {filters.datePreset}
+              </span>
+            )}
+            {filters.categories?.map((category) => (
+              <span key={category} className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-[var(--brand)]/10 text-[var(--brand-700)] border border-[var(--brand)]/20">
+                {category}
+              </span>
+            ))}
+            {filters.distance && (
+              <span className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-[var(--accent)]/20 text-[#b8860b] border border-[var(--accent)]/30">
+                &lt;{filters.distance} mi
+              </span>
+            )}
+          </div>
+
+          {/* Status Indicator */}
+          {backendConnected !== null && (
+            <div className="flex items-center gap-2 text-sm">
+              <div className={`w-2 h-2 rounded-full ${backendConnected ? 'bg-green-500' : 'bg-yellow-500'}`}></div>
+              <span className="text-muted-foreground">
+                {backendConnected ? 'Live data' : 'Sample data'}
+              </span>
+              {profileId && userInterests.length > 0 && (
+                <>
+                  <span className="text-muted-foreground">•</span>
+                  <span className="text-blue-600 font-medium">
+                    Personalized ({userInterests.length} interests)
+                  </span>
+                </>
+              )}
+              <span className="text-muted-foreground">•</span>
+              <span className="text-muted-foreground">
+                {currentPage} of {totalPages} ({totalPages} total pages)
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <FilterBar
+        value={filters}
+        onChange={handleFilterChange}
+        onClear={handleClearFilters}
+      />
+
+      {/* Events Grid */}
+      <div aria-live="polite" aria-label="Events list">
+        <EventGrid
+          items={filteredEvents}
+          isLoading={isLoading && events.length === 0}
+          onFeedbackSubmitted={() => loadEvents(currentPage)}
+        />
+      </div>
+
+      {/* Pagination Controls */}
+      {totalPages > 1 && (
+        <div className="flex justify-center items-center gap-4 py-8">
+          <Button
+            onClick={() => handlePageChange(currentPage - 1)}
+            disabled={currentPage === 1 || isLoading}
+            variant="outline"
+            className="px-4 py-2"
+          >
+            Previous
+          </Button>
+
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-muted-foreground">
+              Page {currentPage} of {totalPages} ({totalPages} total pages)
+            </span>
+          </div>
+
+          <Button
+            onClick={() => handlePageChange(currentPage + 1)}
+            disabled={currentPage === totalPages || isLoading}
+            variant="outline"
+            className="px-4 py-2"
+          >
+            Next
+          </Button>
+        </div>
+      )}
+
+    </div>
+  );
+}
