@@ -3,12 +3,12 @@ from typing import Optional, List, Dict, Any, Literal
 from fastapi import FastAPI, Query, HTTPException, Header
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
-from db import run_sql, engine
+from backend.db import run_sql, engine
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
 
-from bandit import (
+from backend.bandit import (
     INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
     ensure_bandit_state, load_linucb_state,
     build_features, classic_score, linucb_score, build_explanations,
