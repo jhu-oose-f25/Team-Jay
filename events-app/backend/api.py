@@ -546,14 +546,18 @@ def update_profile_interests(
 
         # Upsert
         run_sql(
-        text("""
-            set search_path=app,public;
-            INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-            VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-            ON CONFLICT (profile_id, interest_id)
-            DO UPDATE SET weight = EXCLUDED.weight
-        """),
-        {"pid": effective_profile_id, "iid": interest_id, "w": item.weight},
+            text("""
+                set search_path=app,public;
+                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at, updated_at)
+                VALUES (gen_random_uuid(), :pid, :iid, :w, now(), now())
+                ON CONFLICT (profile_id, interest_id)
+                DO UPDATE SET
+                    weight = EXCLUDED.weight,
+                    updated_at = now()
+            """),
+            {"pid": effective_profile_id, "iid": interest_id, "w": item.weight},
+
+
     )
 
 
