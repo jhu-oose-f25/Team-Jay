@@ -168,6 +168,7 @@ export interface InterestPreferencesUpdate {
 }
 
 export interface UserInterest {
+  id: string;
   slug: string;
   name: string;
   weight: number;
