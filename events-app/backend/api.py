@@ -160,12 +160,24 @@ class InterestPreferencesUpdate(BaseModel):
 
 class UserInterestOut(BaseModel):
     """User's interest preference with full details"""
+    id: UUID
     slug: str
     name: str
     weight: float
 
     model_config = {
-        "json_schema_extra": [{"examples": [{"slug": "music", "name": "Music", "weight": 0.9}]}]
+        "json_schema_extra": [
+            {
+                "examples": [
+                    {
+                        "id": "123e4567-e89b-12d3-a456-426614174001",
+                        "slug": "music",
+                        "name": "Music",
+                        "weight": 0.9,
+                    }
+                ]
+            }
+        ]
     }
 
 
@@ -178,8 +190,18 @@ class UserInterestsResponse(BaseModel):
             "examples": [
                 {
                     "interests": [
-                        {"slug": "music", "name": "Music", "weight": 0.9},
-                        {"slug": "tech", "name": "Tech", "weight": 0.7},
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174001",
+                            "slug": "music",
+                            "name": "Music",
+                            "weight": 0.9,
+                        },
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174002",
+                            "slug": "tech",
+                            "name": "Tech",
+                            "weight": 0.7,
+                        },
                     ]
                 }
             ]
@@ -531,25 +553,36 @@ def update_profile_interests(
     # Resolve incoming interests to IDs
     resolved: list[tuple[UUID, float]] = []
     for item in preferences.items:
-        if item.slug:
-            row = run_sql(
-                text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
-                {"slug": item.slug},
-            ).fetchone()
-        elif item.id:
+        resolved_id = None
+        identifier = None
+
+        # Prefer explicit ID when provided
+        if item.id:
+            identifier = str(item.id)
             row = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
                 {"id": item.id},
             ).fetchone()
-        else:
-            raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
+            if row:
+                resolved_id = row[0]
 
-        if not row:
-            identifier = item.slug if item.slug else str(item.id)
+        slug_value = (item.slug or "").strip() if item.slug is not None else None
+        if resolved_id is None and slug_value:
+            identifier = slug_value
+            row = run_sql(
+                text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
+                {"slug": slug_value},
+            ).fetchone()
+            if row:
+                resolved_id = row[0]
+
+        if resolved_id is None:
+            if identifier is None:
+                raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
             raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
 
         weight = max(0.0, min(1.0, item.weight))
-        resolved.append((row[0], weight))
+        resolved.append((resolved_id, weight))
 
     if replace:
         # Replace mode: clear everything, then reinsert only >0 weights
@@ -614,7 +647,7 @@ def get_profile_interests(
         text(
             """
             set search_path=app,public;
-            SELECT i.slug, i.name, ui.weight
+            SELECT i.id, i.slug, i.name, ui.weight
             FROM user_interests ui
             JOIN interests i ON i.id = ui.interest_id
             WHERE ui.profile_id = :pid
@@ -625,7 +658,13 @@ def get_profile_interests(
     ).mappings().all()
 
     interests = [
-        UserInterestOut(slug=r["slug"] or "", name=r["name"], weight=float(r["weight"])) for r in rows
+        UserInterestOut(
+            id=r["id"],
+            slug=r["slug"] or "",
+            name=r["name"],
+            weight=float(r["weight"]),
+        )
+        for r in rows
     ]
     return UserInterestsResponse(interests=interests)
 

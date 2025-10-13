@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
-import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest } from '@/lib/api';
+import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest, InterestPreference } from '@/lib/api';
 
 interface ProfileContextType {
   profileId: string | null;
@@ -9,7 +9,7 @@ interface ProfileContextType {
   userInterests: UserInterest[];
   isLoading: boolean;
   error: string | null;
-  updateInterests: (preferences: { slug: string; weight: number }[]) => Promise<void>;
+  updateInterests: (preferences: InterestPreference[]) => Promise<void>;
   refreshInterests: () => Promise<void>;
 }
 
@@ -79,16 +79,26 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     initializeProfile();
   }, [initializeProfile]);
 
-  const updateInterests = async (preferences: { slug: string; weight: number }[]) => {
+  const updateInterests = async (preferences: InterestPreference[]) => {
     if (!profileId) {
       throw new Error('No profile ID available');
     }
 
     try {
       setError(null);
-      await updateProfileInterests(profileId, {
-        items: preferences.map(p => ({ slug: p.slug, weight: p.weight }))
-      });
+      const payload: InterestPreference[] = preferences.map(pref => ({
+        slug: pref.slug || undefined,
+        id: pref.id,
+        weight: pref.weight,
+      }));
+
+      await updateProfileInterests(
+        profileId,
+        {
+          items: payload,
+        },
+        true
+      );
       
       // Refresh user interests
       await loadUserInterests(profileId);

@@ -81,7 +81,7 @@ export function InterestsPicker() {
         .filter(p => p.slug || p.id)
         .map(p => ({
           slug: p.slug ?? undefined,
-          id: p.id ?? undefined,
+          id: p.id,
           weight: p.selected && p.weight > 0 ? p.weight : 0
         }));
 

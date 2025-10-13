@@ -150,9 +150,12 @@ class TestProfileInterestsAPI:
         
         # Verify structure
         for interest in interests:
+            assert "id" in interest
             assert "slug" in interest
             assert "name" in interest
             assert "weight" in interest
+            # id should be a valid UUID string
+            UUID(interest["id"])
         
         # Verify weights match (sorted by weight DESC)
         assert interests[0]["slug"] == "music"
