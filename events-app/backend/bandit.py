@@ -408,6 +408,9 @@ def update_user_interests_from_feedback(
         
         if current_weight is None:
             current_weight = 0.0
+        else:
+            # Convert Decimal to float to avoid type mismatch
+            current_weight = float(current_weight)
         
         # Calculate new weight: old + α*Δ*event_weight
         weight_update = learning_rate * delta * event_weight
@@ -418,11 +421,12 @@ def update_user_interests_from_feedback(
             run_sql(
                 text("""
                     set search_path=app,public;
-                    INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                    VALUES (gen_random_uuid(), :pid, :iid, :weight, now())
+                    INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at, updated_at)
+                    VALUES (gen_random_uuid(), :pid, :iid, :weight, now(), now())
                     ON CONFLICT (profile_id, interest_id)
                     DO UPDATE SET 
-                        weight = EXCLUDED.weight
+                        weight = EXCLUDED.weight,
+                        updated_at = now()
                 """),
                 {"pid": profile_id, "iid": interest_id, "weight": new_weight}
             )

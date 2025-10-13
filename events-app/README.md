@@ -1,115 +1,264 @@
 # Baltimore Events App
 
-A full-stack events discovery platform for Baltimore, featuring a Next.js frontend and Python backend.
+A full-stack events discovery platform for Baltimore with AI-powered personalized recommendations.
 
-## Project Structure
+**Tech Stack:** Next.js · Python FastAPI · PostgreSQL · LinUCB Bandit Algorithm
 
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- Python 3.8+
+- Node.js 18+
+- npm
+
+### Setup & Run
+
+```bash
+# 1. Install dependencies
+pip install -r requirements.txt
+cd frontend && npm install && cd ..
+
+# 2. Start the application
+chmod +x start-fullstack.sh
+./start-fullstack.sh
+
+# 3. Open browser
+# Frontend:  http://localhost:3000
+# Backend:   http://localhost:8000
+# API Docs:  http://localhost:8000/docs
 ```
-events-app/
-├── frontend/          # Next.js React application
-│   ├── src/
-│   │   ├── app/       # Next.js app router
-│   │   ├── components/ # React components
-│   │   ├── contexts/  # React contexts
-│   │   ├── lib/       # Utility functions
-│   │   ├── mocks/     # Mock data
-│   │   └── types/     # TypeScript types
-│   ├── public/        # Static assets
-│   └── package.json   # Frontend dependencies
-├── backend/           # Python backend
-│   ├── api.py        # FastAPI application
-│   ├── db.py         # Database utilities
-│   ├── ingest_ticketmaster.py # Data ingestion
-│   └── migrations/    # Database migrations
-└── requirements.txt   # Python dependencies
+
+**Stop:** Press `Ctrl+C`
+
+---
+
+## ✨ Features
+
+### For Users
+
+- **Personalized Recommendations** - AI suggests events based on your interests
+- **Interest Profiles** - Select & weight preferences (Music, Arts, Tech, Social, Volunteering, Outdoors)
+- **Feedback System** - Rate events with 👍👎 or ⭐ (1-5 stars)
+- **Adaptive Learning** - Recommendations improve as you rate more events
+- **Smart Explanations** - See why each event was recommended
+
+### Technical
+
+- **LinUCB Bandit Algorithm** - Balances exploration vs exploitation
+- **Real-time Learning** - Preferences update from user feedback
+- **Profile Management** - Auto-creates profiles with localStorage persistence
+- **Smart Ranking** - By relevance, recency, distance, and user preferences
+
+---
+
+## 🛠️ Development
+
+### Run Full Stack
+
+```bash
+./start-fullstack.sh
 ```
 
-## Features
+### Run Backend Only
 
-### Frontend (Next.js)
-- **Event Discovery**: Browse events with rich filtering
-- **Smart Search**: Real-time search across events, venues, and categories
-- **Advanced Filtering**: Filter by date, category, distance, and more
-- **Responsive Design**: Mobile-first design with desktop optimization
-- **Themed UI**: Warm, playful design with category-specific colors
+```bash
+cd backend
+python -m uvicorn api:app --port 8000 --reload
+```
 
-### Backend (Python)
-- **Event Management**: CRUD operations for events
-- **Data Ingestion**: Import events from external sources
-- **Database**: SQLite with migration support
-- **API**: RESTful API for frontend consumption
-
-## Getting Started
-
-### Frontend Development
+### Run Frontend Only
 
 ```bash
 cd frontend
-npm install
 npm run dev
 ```
 
-The frontend will be available at `http://localhost:3000`
-
-### Backend Development
+### Run Tests
 
 ```bash
-# Install Python dependencies
+cd backend
+python tests/test_feedback.py
+python tests/test_ranking.py
+```
+
+### Kill Processes
+
+```bash
+lsof -ti:8000 -ti:3000 | xargs kill -9
+```
+
+---
+
+## 📁 Project Structure
+
+```
+events-app/
+├── backend/
+│   ├── api.py              # FastAPI endpoints
+│   ├── bandit.py           # LinUCB algorithm & learning
+│   ├── db.py               # Database utilities
+│   ├── migrations/         # Database migrations
+│   └── tests/              # Test suite
+├── frontend/
+│   └── src/
+│       ├── components/
+│       │   ├── feedback-widget.tsx    # Rating system
+│       │   ├── interests-picker.tsx   # Interest selection
+│       │   └── event-card.tsx         # Event display
+│       ├── contexts/
+│       │   └── profile-context.tsx    # User state management
+│       └── lib/
+│           └── api.ts                 # API integration
+├── start-fullstack.sh      # 🚀 Main launch script
+└── requirements.txt        # Python dependencies
+```
+
+---
+
+## 🔌 API Endpoints
+
+### Profiles & Interests
+
+| Method | Endpoint                   | Description             |
+| ------ | -------------------------- | ----------------------- |
+| POST   | `/profiles`                | Create user profile     |
+| GET    | `/interests`               | Get available interests |
+| PUT    | `/profiles/{id}/interests` | Update user preferences |
+| GET    | `/profiles/{id}/interests` | Get user preferences    |
+
+### Events
+
+| Method | Endpoint  | Description             |
+| ------ | --------- | ----------------------- |
+| GET    | `/events` | Get personalized events |
+
+**Query Params:** `profile_id`, `strategy` (classic/bandit), `explain`, `rank_by`, `date_start`, `date_end`
+
+### Feedback
+
+| Method | Endpoint                   | Description               |
+| ------ | -------------------------- | ------------------------- |
+| POST   | `/feedback`                | Submit rating (1-5 stars) |
+| GET    | `/feedback?profile_id=xxx` | Get feedback history      |
+
+**Request Body:**
+
+```json
+{
+  "profile_id": "uuid",
+  "event_id": "uuid",
+  "rating": 1-5,
+  "review_text": "optional",
+  "would_recommend": true
+}
+```
+
+### Health
+
+| Method | Endpoint   | Description  |
+| ------ | ---------- | ------------ |
+| GET    | `/healthz` | Health check |
+
+**Full API Docs:** http://localhost:8000/docs
+
+---
+
+## 💡 How It Works
+
+1. **Profile Creation** → Auto-created on first visit, stored in localStorage
+2. **Interest Selection** → Choose 6 categories with weights (0.0-1.0)
+3. **Get Recommendations** → Classic (dot product) or Bandit (LinUCB) algorithm
+4. **Rate Events** → Thumbs up/down or 1-5 stars
+5. **Learning Updates** → Algorithm updates user interests & bandit state
+6. **Better Recommendations** → Future events ranked based on your feedback
+
+---
+
+## 🧪 Testing Feedback
+
+1. Start app: `./start-fullstack.sh`
+2. Open http://localhost:3000
+3. Set interests (modal appears for new users)
+4. Rate events with 👍👎 or ⭐⭐⭐⭐⭐
+5. Watch feed refresh with improved recommendations!
+
+---
+
+## 🐛 Troubleshooting
+
+### Port Already in Use
+
+```bash
+lsof -ti:8000 -ti:3000 | xargs kill -9
+./start-fullstack.sh
+```
+
+### Module Not Found (Python)
+
+```bash
+cd events-app
+export PYTHONPATH=$(pwd)
+python -m uvicorn backend.api:app --port 8000
+```
+
+### Missing Dependencies
+
+```bash
+# Python
 pip install -r requirements.txt
 
-# Run the backend server
-cd backend
-python api.py
+# Frontend
+cd frontend && npm install && cd ..
 ```
 
-The backend API will be available at `http://localhost:8000`
+### View Backend Logs
 
-## User Stories Implemented
+**Terminal 1:**
 
-✅ **Event Discovery**: Users can browse events they'll enjoy
-✅ **Advanced Filtering**: Filter by date, category, distance, and search
-✅ **Smart Ranking**: Events ranked by relevance, recency, and engagement
-✅ **Rich Information**: Venue details, organizer info, pricing, attendance
-
-## Technology Stack
-
-### Frontend
-- **Next.js 15** - React framework
-- **TypeScript** - Type safety
-- **Tailwind CSS** - Styling
-- **Radix UI** - Component library
-- **Lucide React** - Icons
-
-### Backend
-- **Python 3.x** - Backend language
-- **FastAPI** - Web framework
-- **SQLite** - Database
-- **Pandas** - Data processing
-
-## Development
-
-### Frontend Commands
 ```bash
-npm run dev      # Start development server
-npm run build    # Build for production
-npm run start    # Start production server
-npm run lint     # Run ESLint
+cd events-app
+python -m uvicorn backend.api:app --port 8000
 ```
 
-### Backend Commands
+**Terminal 2:**
+
 ```bash
-python api.py                    # Start API server
-python ingest_ticketmaster.py    # Ingest event data
+cd frontend && npm run dev
 ```
 
-## Contributing
+---
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test thoroughly
-5. Submit a pull request
+## 🏗️ Tech Stack
 
-## License
+**Frontend:** Next.js 15 · TypeScript · Tailwind CSS · Radix UI · React Context
 
-MIT License - see LICENSE file for details
+**Backend:** Python 3.8+ · FastAPI · SQLAlchemy · PostgreSQL (Supabase) · NumPy · Uvicorn
+
+**ML/Algorithms:** LinUCB Contextual Bandit · Online Learning · Vector Embeddings
+
+---
+
+**Code Style:** Python (PEP 8) · TypeScript (existing patterns) · Clear commit messages
+
+---
+
+## 📚 Additional Resources
+
+- **Backend API Examples:** `backend/README`
+- **Frontend Details:** `frontend/README.md`
+- **Ranking Tests:** `RANKING_TEST_GUIDE.md`
+
+---
+
+## 👥 Team
+
+Built by **Team Jay** for OOSE Fall 2024
+
+---
+
+## 📝 License
+
+MIT License
