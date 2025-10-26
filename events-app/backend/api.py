@@ -17,6 +17,8 @@ try:
         fetch_feedback_interest_map, feedback_score_for_event,
         process_feedback_learning
     )
+    from backend.dedupe import get_event_aliases, get_canonical_event
+    from backend.integrity_checks import run_all_checks
 except ModuleNotFoundError:
     from db import run_sql, engine
     from bandit import (
@@ -26,6 +28,8 @@ except ModuleNotFoundError:
         fetch_feedback_interest_map, feedback_score_for_event,
         process_feedback_learning
     )
+    from dedupe import get_event_aliases, get_canonical_event
+    from integrity_checks import run_all_checks
 
 
 app = FastAPI(
@@ -778,6 +782,40 @@ class FeedbackListResponse(BaseModel):
     }
 
 
+# === Deduplication & Provenance Models ===
+class EventAliasItem(BaseModel):
+    """Provenance record for an event from a specific source"""
+    source: str
+    source_event_id: str
+    created_at: datetime
+
+
+class EventProvenanceResponse(BaseModel):
+    """Response containing event provenance and aliases"""
+    event_id: str
+    canonical_event_id: Optional[str] = None
+    fetched_at: Optional[datetime] = None
+    last_seen: Optional[datetime] = None
+    source: Optional[str] = None
+    source_event_id: Optional[str] = None
+    aliases: List[EventAliasItem] = []
+
+
+class IntegrityCheckItem(BaseModel):
+    """Single integrity check result"""
+    check_name: str
+    passed: bool
+    issues: Optional[List[Dict[str, Any]]] = None
+    violations: Optional[List[Dict[str, Any]]] = None
+
+
+class IntegrityCheckResponse(BaseModel):
+    """Response containing all integrity check results"""
+    all_passed: bool
+    checks: List[IntegrityCheckItem]
+    timestamp: Optional[datetime] = None
+
+
 @app.post("/feedback", response_model=FeedbackResponse, status_code=200, tags=["Feedback"])
 def create_or_update_feedback(feedback_data: FeedbackCreate):
     """
@@ -917,6 +955,102 @@ def get_feedback(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get feedback: {str(e)}")
+
+
+# === Deduplication & Provenance Endpoints ===
+@app.get("/events/{event_id}/provenance", response_model=EventProvenanceResponse, tags=["Provenance"])
+def get_event_provenance(event_id: UUID):
+    """
+    Get provenance information for an event (B3).
+    
+    Returns:
+    - Canonical event ID if this is a duplicate
+    - Source and external ID (provider provenance)
+    - Fetched and last seen timestamps
+    - All aliases (source history) for this event
+    """
+    try:
+        # Get event base provenance
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                select id, canonical_event_id, provider, external_id, fetched_at, last_seen
+                from events
+                where id = :event_id
+            """),
+            {"event_id": str(event_id)}
+        ).mappings().first()
+        
+        if not result:
+            raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+        
+        # Get canonical ID (may be self)
+        canonical_id = get_canonical_event(event_id)
+        
+        # Get aliases if this is a canonical event
+        aliases = []
+        if canonical_id and canonical_id == event_id:
+            alias_data = get_event_aliases(canonical_id)
+            aliases = [
+                EventAliasItem(
+                    source=a["source"],
+                    source_event_id=a["source_event_id"],
+                    created_at=a["created_at"]
+                )
+                for a in alias_data
+            ]
+        
+        return EventProvenanceResponse(
+            event_id=str(event_id),
+            canonical_event_id=str(result["canonical_event_id"]) if result["canonical_event_id"] else None,
+            fetched_at=result["fetched_at"],
+            last_seen=result["last_seen"],
+            source=result["provider"],
+            source_event_id=result["external_id"],
+            aliases=aliases
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get event provenance: {str(e)}")
+
+
+@app.get("/admin/integrity", response_model=IntegrityCheckResponse, tags=["Admin"])
+def run_integrity_checks():
+    """
+    Run all integrity checks on deduplication data (B4).
+    
+    Checks:
+    - No circular aliases
+    - No orphaned canonical references
+    - Uniqueness of (source, source_event_id) in aliases
+    - All alias canonical refs point to existing events
+    - No event is its own canonical
+    
+    Returns aggregated results with pass/fail status.
+    """
+    try:
+        results = run_all_checks()
+        
+        check_items = [
+            IntegrityCheckItem(
+                check_name=check.get("check_name", "unknown"),
+                passed=check.get("passed", False),
+                issues=check.get("issues"),
+                violations=check.get("violations")
+            )
+            for check in results.get("checks", [])
+        ]
+        
+        return IntegrityCheckResponse(
+            all_passed=results.get("all_passed", False),
+            checks=check_items,
+            timestamp=datetime.now(timezone.utc)
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to run integrity checks: {str(e)}")
 
 
 # Run with uvicorn if executed directly

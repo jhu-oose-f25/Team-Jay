@@ -80,19 +80,19 @@ def upsert(ev: Dict[str, Any]) -> None:
       INSERT INTO app.events (
         provider, external_id, title, description, start_at, end_at, url,
         price, category, venue_name, address_line1, city, state, zip, lat, lon,
-        organizer_name, organizer_email
+        organizer_name, organizer_email, fetched_at, last_seen
       )
       VALUES (
         :provider, :external_id, :title, :description, :start_at, :end_at, :url,
         :price, :category, :venue_name, :address_line1, :city, :state, :zip, :lat, :lon,
-        :organizer_name, :organizer_email
+        :organizer_name, :organizer_email, now(), now()
       )
       ON CONFLICT (provider, external_id) DO UPDATE SET
         title=:title, description=:description, start_at=:start_at, end_at=:end_at,
         url=:url, price=:price, category=:category, venue_name=:venue_name,
         address_line1=:address_line1, city=:city, state=:state, zip=:zip,
         lat=:lat, lon=:lon, organizer_name=:organizer_name, organizer_email=:organizer_email,
-        updated_at=now()
+        updated_at=now(), last_seen=now()
     """, payload)
 
 def fetch_and_ingest(radius_mi: float = 10.0, size: int = 100) -> int:
