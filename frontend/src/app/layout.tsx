@@ -23,7 +23,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className={`${inter.variable} antialiased`}>
+      <body className={`${inter.variable} antialiased`} suppressHydrationWarning={true}>
         <ProfileProvider>
           <SearchProvider>
             <div className="min-h-screen bg-[var(--bg)]">
