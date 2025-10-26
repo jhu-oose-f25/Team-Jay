@@ -56,7 +56,7 @@ export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: Feedba
     return (
       <Card className="p-3 bg-green-50 border-green-200">
         <div className="flex items-center gap-2 text-green-700">
-          <Star className="h-4 w-4 fill-current" />
+          <Star className="h-4 w-4 fill-yellow-400 text-yellow-400" />
           <span className="text-sm font-medium">
             Thanks for your feedback! ({submittedRating}/5)
           </span>
@@ -131,9 +131,7 @@ export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: Feedba
               className="h-8 w-8 p-0"
             >
               <Star 
-                className={`h-4 w-4 ${
-                  rating <= 3 ? 'text-gray-400' : 'text-yellow-400'
-                }`} 
+                className="h-4 w-4 text-yellow-400" 
               />
             </Button>
           ))}

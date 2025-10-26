@@ -78,7 +78,7 @@ export default function Home() {
       try {
         console.log('Trying backend API for events');
         const dateFilters = getDateFilters();
-        const result = await fetchEventsFromAPI(pageNum, 20, {
+        const result = await fetchEventsFromAPI(pageNum, 12, {
           dateStart: dateFilters.start,
           dateEnd: dateFilters.end,
           category: filters.categories?.[0], // Use first category for now
@@ -95,7 +95,7 @@ export default function Home() {
         setBackendConnected(true);
 
         // Use the total pages from the API response
-        const calculatedTotalPages = result.totalPages || Math.ceil(result.total / 20);
+        const calculatedTotalPages = result.totalPages || Math.ceil(result.total / 12);
         console.log(`Backend total events: ${result.total}, Total pages: ${calculatedTotalPages}`);
         setTotalPages(calculatedTotalPages);
         console.log(`Set totalPages to: ${calculatedTotalPages}`);
@@ -107,8 +107,8 @@ export default function Home() {
         setBackendConnected(false);
 
         // Use mock data as fallback
-        const result = await fetchEventsMock(pageNum, 20);
-        setTotalPages(Math.ceil(result.total / 20));
+        const result = await fetchEventsMock(pageNum, 12);
+        setTotalPages(Math.ceil(result.total / 12));
         setEvents(result.items);
         setCurrentPage(pageNum);
       }
