@@ -21,6 +21,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   const [userInterests, setUserInterests] = useState<UserInterest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isClient, setIsClient] = useState(false);
 
   const loadInterests = useCallback(async () => {
     try {
@@ -43,6 +44,8 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const initializeProfile = useCallback(async () => {
+    if (!isClient) return; // Only run on client side
+    
     try {
       setIsLoading(true);
       setError(null);
@@ -72,7 +75,12 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [loadInterests, loadUserInterests]);
+  }, [isClient, loadInterests, loadUserInterests]);
+
+  // Set client flag when component mounts
+  useEffect(() => {
+    setIsClient(true);
+  }, []);
 
   // Initialize profile on first load
   useEffect(() => {

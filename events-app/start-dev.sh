@@ -22,7 +22,7 @@ echo ""
 # Start backend in background
 echo "🐍 Starting Python backend..."
 cd backend
-python api.py &
+python3 api.py &
 BACKEND_PID=$!
 cd ..
 
