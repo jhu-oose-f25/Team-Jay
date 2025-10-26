@@ -28,7 +28,7 @@ echo "🐍 Starting Python backend..."
 # Ensure the repo root is importable so `import backend` works
 export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
 # Use the venv's python to launch uvicorn
-python -m uvicorn backend.api:app --host 0.0.0.0 --port 8000 &
+python3 -m uvicorn backend.api:app --host 0.0.0.0 --port 8000 &
 BACKEND_PID=$!
 
 # Wait for backend to start
