@@ -44,10 +44,12 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
     const date = new Date(dateString);
     const now = new Date();
 
+    // Format time
     const time = date.toLocaleTimeString('en-US', {
       hour: 'numeric',
       minute: '2-digit',
-      hour12: true
+      hour12: true,
+      timeZone: 'America/New_York' // Baltimore timezone
     });
 
     // Get start of current week (Monday)
@@ -64,14 +66,18 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
 
     // If event is within current week (Monday to Sunday), show day of week
     if (date >= startOfWeek && date <= endOfWeek) {
-      const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'long' });
+      const dayOfWeek = date.toLocaleDateString('en-US', { 
+        weekday: 'long',
+        timeZone: 'America/New_York'
+      });
       return `${dayOfWeek} • ${time}`;
     } else {
       // For events outside current week, show full date
       const fullDate = date.toLocaleDateString('en-US', {
         month: 'numeric',
         day: 'numeric',
-        year: 'numeric'
+        year: 'numeric',
+        timeZone: 'America/New_York'
       });
       return `${fullDate} • ${time}`;
     }
@@ -158,11 +164,22 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
 
           {/* Organizer Info - only show if organizer exists */}
           {event.organizer && (
-            <div className="flex items-center text-xs text-muted-foreground mb-3">
-              <span>by {event.organizer.name}</span>
-              {event.organizer.verified && (
-                <Badge variant="outline" className="ml-2 text-xs bg-green-50 text-green-700 border-green-200">
-                  ✓ Verified
+            <div className="flex items-center justify-between text-xs text-muted-foreground mb-3">
+              <div className="flex items-center">
+                <span>by {event.organizer.name}</span>
+                {event.organizer.verified && (
+                  <Badge variant="outline" className="ml-2 text-xs bg-green-50 text-green-700 border-green-200">
+                    ✓ Verified
+                  </Badge>
+                )}
+              </div>
+              {event.provider && (
+                <Badge variant="outline" className="text-xs bg-blue-50 text-blue-700 border-blue-200">
+                  {event.provider === 'ticketmaster' ? '🎫 Ticketmaster' :
+                   event.provider === 'eventbrite' ? '🎪 Eventbrite' :
+                   event.provider === 'jhu_events' ? '🎓 JHU Events' :
+                   event.provider === 'baltimore_city' ? '🏛️ Baltimore City' :
+                   event.provider}
                 </Badge>
               )}
             </div>

@@ -12,6 +12,8 @@ export interface ApiEvent {
   venue_name?: string;
   city?: string;
   state?: string;
+  organizer_name?: string;
+  provider?: string;
   distance_mi?: number;
   score: number;
   explanations?: string[];
@@ -41,8 +43,9 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
     },
     organizer: {
       id: `org-${apiEvent.id}`,
-      name: 'Event Organizer'
+      name: apiEvent.organizer_name || apiEvent.provider || 'Event Organizer'
     },
+    provider: apiEvent.provider,
     distanceMiles: apiEvent.distance_mi,
     categories: apiEvent.category ? [apiEvent.category as Category] : ['Other'],
     thumbnailUrl: undefined,
@@ -105,7 +108,14 @@ export async function fetchEventsFromAPI(
       params.append('explain', filters.explain.toString());
     }
 
-    const response = await fetch(`${API_BASE_URL}/events?${params.toString()}`);
+    const response = await fetch(`${API_BASE_URL}/events?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      // Add timeout to prevent hanging requests
+      signal: AbortSignal.timeout(10000), // 10 second timeout
+    });
 
     if (!response.ok) {
       throw new Error(`API request failed: ${response.status} ${response.statusText}`);
