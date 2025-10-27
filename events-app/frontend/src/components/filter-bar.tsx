@@ -1,62 +1,128 @@
-'use client';
+"use client";
 
-import { useState } from 'react';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Filter, X } from 'lucide-react';
-import { Category } from '@/types/event';
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Filter, X } from "lucide-react";
+import { Category } from "@/types/event";
 
 export interface FilterBarProps {
   value: {
-    datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
+    datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
     categories?: Category[];
     distance?: 5 | 10 | 25 | 50 | undefined;
-    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance' | 'title_asc' | 'title_desc';
+    rankBy?:
+      | "score"
+      | "date_asc"
+      | "date_desc"
+      | "distance"
+      | "title_asc"
+      | "title_desc";
   };
-  onChange?: (next: FilterBarProps['value']) => void;
+  onChange?: (next: FilterBarProps["value"]) => void;
   onClear?: () => void;
 }
 
 const datePresets = [
-  { value: 'Today', label: 'Today' },
-  { value: 'This Weekend', label: 'This Weekend' },
-  { value: 'Next 7 Days', label: 'Next 7 Days' },
-  { value: 'All', label: 'All' }
+  { value: "Today", label: "Today" },
+  { value: "This Weekend", label: "This Weekend" },
+  { value: "Next 7 Days", label: "Next 7 Days" },
+  { value: "All", label: "All" },
 ];
 
-const categories: Category[] = ['Music', 'Arts', 'Volunteering', 'Tech', 'Social', 'Outdoors', 'Other'];
+const categories: Category[] = [
+  "Music",
+  "Arts",
+  "Theatre",
+  "Social",
+  "Sports",
+  "Academic",
+  "Film",
+  "Tech",
+  "Volunteering",
+  "Outdoors",
+  "Food",
+  "Other",
+];
 
 const rankingOptions = [
-  { value: 'score', label: 'Recommended', description: 'AI-powered recommendations' },
-  { value: 'date_asc', label: 'Date (Earliest First)', description: 'Events starting soon' },
-  { value: 'date_desc', label: 'Date (Latest First)', description: 'Events starting later' },
-  { value: 'distance', label: 'Distance (Closest First)', description: 'Nearby events first' },
-  { value: 'title_asc', label: 'Name (A-Z)', description: 'Alphabetical order' },
-  { value: 'title_desc', label: 'Name (Z-A)', description: 'Reverse alphabetical' }
+  {
+    value: "score",
+    label: "Recommended",
+    description: "AI-powered recommendations",
+  },
+  {
+    value: "date_asc",
+    label: "Date (Earliest First)",
+    description: "Events starting soon",
+  },
+  {
+    value: "date_desc",
+    label: "Date (Latest First)",
+    description: "Events starting later",
+  },
+  {
+    value: "distance",
+    label: "Distance (Closest First)",
+    description: "Nearby events first",
+  },
+  {
+    value: "title_asc",
+    label: "Name (A-Z)",
+    description: "Alphabetical order",
+  },
+  {
+    value: "title_desc",
+    label: "Name (Z-A)",
+    description: "Reverse alphabetical",
+  },
 ];
 
 const distances = [
-  { value: undefined, label: 'All distances' },
-  { value: 5, label: 'Within 5 mi' },
-  { value: 10, label: 'Within 10 mi' },
-  { value: 25, label: 'Within 25 mi' },
-  { value: 50, label: 'Within 50 mi' }
+  { value: undefined, label: "All distances" },
+  { value: 5, label: "Within 5 mi" },
+  { value: 10, label: "Within 10 mi" },
+  { value: 25, label: "Within 25 mi" },
+  { value: 50, label: "Within 50 mi" },
 ];
 
 // Category color mapping for themed badges
 const getCategoryBadgeStyle = (category: Category) => {
   const colorMap: Record<Category, string> = {
-    'Music': 'bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20',
-    'Arts': 'bg-[var(--lavender)]/15 text-[#6b46c1] border-[var(--lavender)]/25 hover:bg-[var(--lavender)]/25',
-    'Volunteering': 'bg-[var(--mint)]/15 text-[#059669] border-[var(--mint)]/25 hover:bg-[var(--mint)]/25',
-    'Tech': 'bg-[#3b82f6]/10 text-[#1d4ed8] border-[#3b82f6]/20 hover:bg-[#3b82f6]/20',
-    'Social': 'bg-[var(--accent)]/15 text-[#b8860b] border-[var(--accent)]/25 hover:bg-[var(--accent)]/25',
-    'Outdoors': 'bg-[#10b981]/10 text-[#047857] border-[#10b981]/20 hover:bg-[#10b981]/20',
-    'Other': 'bg-[var(--muted)]/10 text-[var(--muted)] border-[var(--muted)]/20 hover:bg-[var(--muted)]/20'
+    Music:
+      "bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20",
+    Arts: "bg-[var(--lavender)]/15 text-[#6b46c1] border-[var(--lavender)]/25 hover:bg-[var(--lavender)]/25",
+    Theatre:
+      "bg-[#8b5cf6]/10 text-[#7c3aed] border-[#8b5cf6]/20 hover:bg-[#8b5cf6]/20",
+    Social:
+      "bg-[var(--accent)]/15 text-[#b8860b] border-[var(--accent)]/25 hover:bg-[var(--accent)]/25",
+    Sports:
+      "bg-[#10b981]/10 text-[#047857] border-[#10b981]/20 hover:bg-[#10b981]/20",
+    Academic:
+      "bg-[#3b82f6]/10 text-[#1d4ed8] border-[#3b82f6]/20 hover:bg-[#3b82f6]/20",
+    Film: "bg-[#dc2626]/10 text-[#b91c1c] border-[#dc2626]/20 hover:bg-[#dc2626]/20",
+    Tech: "bg-[#059669]/10 text-[#047857] border-[#059669]/20 hover:bg-[#059669]/20",
+    Volunteering:
+      "bg-[#7c3aed]/10 text-[#6d28d9] border-[#7c3aed]/20 hover:bg-[#7c3aed]/20",
+    Outdoors:
+      "bg-[#16a34a]/10 text-[#15803d] border-[#16a34a]/20 hover:bg-[#16a34a]/20",
+    Food: "bg-[#ea580c]/10 text-[#c2410c] border-[#ea580c]/20 hover:bg-[#ea580c]/20",
+    Other:
+      "bg-[var(--muted)]/10 text-[var(--muted)] border-[var(--muted)]/20 hover:bg-[var(--muted)]/20",
   };
   return colorMap[category];
 };
@@ -64,22 +130,31 @@ const getCategoryBadgeStyle = (category: Category) => {
 // Date preset color mapping
 const getDatePresetBadgeStyle = (datePreset: string) => {
   const colorMap: Record<string, string> = {
-    'Today': 'bg-[#f59e0b]/10 text-[#d97706] border-[#f59e0b]/20 hover:bg-[#f59e0b]/20',
-    'This Weekend': 'bg-[#8b5cf6]/10 text-[#7c3aed] border-[#8b5cf6]/20 hover:bg-[#8b5cf6]/20',
-    'Next 7 Days': 'bg-[#06b6d4]/10 text-[#0891b2] border-[#06b6d4]/20 hover:bg-[#06b6d4]/20'
+    Today:
+      "bg-[#f59e0b]/10 text-[#d97706] border-[#f59e0b]/20 hover:bg-[#f59e0b]/20",
+    "This Weekend":
+      "bg-[#8b5cf6]/10 text-[#7c3aed] border-[#8b5cf6]/20 hover:bg-[#8b5cf6]/20",
+    "Next 7 Days":
+      "bg-[#06b6d4]/10 text-[#0891b2] border-[#06b6d4]/20 hover:bg-[#06b6d4]/20",
   };
-  return colorMap[datePreset] || 'bg-[#f59e0b]/10 text-[#d97706] border-[#f59e0b]/20 hover:bg-[#f59e0b]/20';
+  return (
+    colorMap[datePreset] ||
+    "bg-[#f59e0b]/10 text-[#d97706] border-[#f59e0b]/20 hover:bg-[#f59e0b]/20"
+  );
 };
 
 // Distance color mapping
 const getDistanceBadgeStyle = (distance: number) => {
   const colorMap: Record<number, string> = {
-    5: 'bg-[#ef4444]/10 text-[#dc2626] border-[#ef4444]/20 hover:bg-[#ef4444]/20',
-    10: 'bg-[#f97316]/10 text-[#ea580c] border-[#f97316]/20 hover:bg-[#f97316]/20',
-    25: 'bg-[#eab308]/10 text-[#ca8a04] border-[#eab308]/20 hover:bg-[#eab308]/20',
-    50: 'bg-[#22c55e]/10 text-[#16a34a] border-[#22c55e]/20 hover:bg-[#22c55e]/20'
+    5: "bg-[#ef4444]/10 text-[#dc2626] border-[#ef4444]/20 hover:bg-[#ef4444]/20",
+    10: "bg-[#f97316]/10 text-[#ea580c] border-[#f97316]/20 hover:bg-[#f97316]/20",
+    25: "bg-[#eab308]/10 text-[#ca8a04] border-[#eab308]/20 hover:bg-[#eab308]/20",
+    50: "bg-[#22c55e]/10 text-[#16a34a] border-[#22c55e]/20 hover:bg-[#22c55e]/20",
   };
-  return colorMap[distance] || 'bg-[var(--accent)]/20 text-[#b8860b] border-[var(--accent)]/30 hover:bg-[var(--accent)]/30';
+  return (
+    colorMap[distance] ||
+    "bg-[var(--accent)]/20 text-[#b8860b] border-[var(--accent)]/30 hover:bg-[var(--accent)]/30"
+  );
 };
 
 export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
@@ -87,19 +162,25 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
 
   const handleDateChange = (datePreset: string) => {
-    onChange?.({ ...value, datePreset: datePreset as FilterBarProps['value']['datePreset'] });
+    onChange?.({
+      ...value,
+      datePreset: datePreset as FilterBarProps["value"]["datePreset"],
+    });
   };
 
   const handleCategoryToggle = (category: Category) => {
     const currentCategories = value.categories || [];
     const newCategories = currentCategories.includes(category)
-      ? currentCategories.filter(c => c !== category)
+      ? currentCategories.filter((c) => c !== category)
       : [...currentCategories, category];
     onChange?.({ ...value, categories: newCategories });
   };
 
   const handleDistanceChange = (distance: string) => {
-    const distanceValue = distance === 'undefined' ? undefined : parseInt(distance) as FilterBarProps['value']['distance'];
+    const distanceValue =
+      distance === "undefined"
+        ? undefined
+        : (parseInt(distance) as FilterBarProps["value"]["distance"]);
     onChange?.({ ...value, distance: distanceValue });
   };
 
@@ -107,10 +188,11 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     onClear?.();
   };
 
-  const activeFiltersCount = (value.categories?.length || 0) +
-    (value.datePreset && value.datePreset !== 'All' ? 1 : 0) +
+  const activeFiltersCount =
+    (value.categories?.length || 0) +
+    (value.datePreset && value.datePreset !== "All" ? 1 : 0) +
     (value.distance ? 1 : 0) +
-    (value.rankBy && value.rankBy !== 'score' ? 1 : 0);
+    (value.rankBy && value.rankBy !== "score" ? 1 : 0);
 
   const FilterContent = () => (
     <div className="space-y-4">
@@ -119,7 +201,10 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         <label className="text-sm font-medium text-[var(--fg)] mb-2 block">
           When
         </label>
-        <Select value={value.datePreset || 'All'} onValueChange={handleDateChange}>
+        <Select
+          value={value.datePreset || "All"}
+          onValueChange={handleDateChange}
+        >
           <SelectTrigger className="w-full">
             <SelectValue placeholder="Select date range" />
           </SelectTrigger>
@@ -141,7 +226,9 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         <Popover open={isCategoryOpen} onOpenChange={setIsCategoryOpen}>
           <PopoverTrigger asChild>
             <Button variant="outline" className="w-full justify-between">
-              {value.categories?.length ? `${value.categories.length} selected` : 'All categories'}
+              {value.categories?.length
+                ? `${value.categories.length} selected`
+                : "All categories"}
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-64">
@@ -171,13 +258,19 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         <label className="text-sm font-medium text-[var(--fg)] mb-2 block">
           Distance
         </label>
-        <Select value={value.distance?.toString() || undefined} onValueChange={handleDistanceChange}>
+        <Select
+          value={value.distance?.toString() || undefined}
+          onValueChange={handleDistanceChange}
+        >
           <SelectTrigger className="w-full">
             <SelectValue placeholder="Select distance" />
           </SelectTrigger>
           <SelectContent>
             {distances.map((distance) => (
-              <SelectItem key={distance.value || 'undefined'} value={distance.value?.toString() || 'undefined'}>
+              <SelectItem
+                key={distance.value || "undefined"}
+                value={distance.value?.toString() || "undefined"}
+              >
                 {distance.label}
               </SelectItem>
             ))}
@@ -190,13 +283,25 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         <label className="text-sm font-medium text-[var(--fg)] mb-2 block">
           Sort by
         </label>
-        <Select value={value.rankBy || 'score'} onValueChange={(rankBy) => onChange?.({ ...value, rankBy: rankBy as FilterBarProps['value']['rankBy'] })}>
+        <Select
+          value={value.rankBy || "score"}
+          onValueChange={(rankBy) =>
+            onChange?.({
+              ...value,
+              rankBy: rankBy as FilterBarProps["value"]["rankBy"],
+            })
+          }
+        >
           <SelectTrigger className="w-full">
             <SelectValue placeholder="Select ranking" />
           </SelectTrigger>
           <SelectContent className="min-w-[200px]">
             {rankingOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value} className="text-left justify-start cursor-pointer">
+              <SelectItem
+                key={option.value}
+                value={option.value}
+                className="text-left justify-start cursor-pointer"
+              >
                 <span className="text-left font-normal">{option.label}</span>
               </SelectItem>
             ))}
@@ -228,7 +333,10 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
               When
             </label>
-            <Select value={value.datePreset || 'All'} onValueChange={handleDateChange}>
+            <Select
+              value={value.datePreset || "All"}
+              onValueChange={handleDateChange}
+            >
               <SelectTrigger className="w-full">
                 <SelectValue placeholder="Select date range" />
               </SelectTrigger>
@@ -250,7 +358,9 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             <Popover open={isCategoryOpen} onOpenChange={setIsCategoryOpen}>
               <PopoverTrigger asChild>
                 <Button variant="outline" className="w-full justify-between">
-                  {value.categories?.length ? `${value.categories.length} selected` : 'All categories'}
+                  {value.categories?.length
+                    ? `${value.categories.length} selected`
+                    : "All categories"}
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-64">
@@ -280,13 +390,19 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
               Distance
             </label>
-            <Select value={value.distance?.toString() || 'undefined'} onValueChange={handleDistanceChange}>
+            <Select
+              value={value.distance?.toString() || "undefined"}
+              onValueChange={handleDistanceChange}
+            >
               <SelectTrigger className="w-full">
                 <SelectValue placeholder="Select distance" />
               </SelectTrigger>
               <SelectContent>
                 {distances.map((distance) => (
-                  <SelectItem key={distance.value || 'undefined'} value={distance.value?.toString() || 'undefined'}>
+                  <SelectItem
+                    key={distance.value || "undefined"}
+                    value={distance.value?.toString() || "undefined"}
+                  >
                     {distance.label}
                   </SelectItem>
                 ))}
@@ -299,7 +415,15 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
               Sort by
             </label>
-            <Select value={value.rankBy || 'score'} onValueChange={(rankBy) => onChange?.({ ...value, rankBy: rankBy as FilterBarProps['value']['rankBy'] })}>
+            <Select
+              value={value.rankBy || "score"}
+              onValueChange={(rankBy) =>
+                onChange?.({
+                  ...value,
+                  rankBy: rankBy as FilterBarProps["value"]["rankBy"],
+                })
+              }
+            >
               <SelectTrigger className="w-full">
                 <SelectValue placeholder="Select ranking" />
               </SelectTrigger>
@@ -308,7 +432,9 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                   <SelectItem key={option.value} value={option.value}>
                     <div className="flex flex-col">
                       <span className="font-medium">{option.label}</span>
-                      <span className="text-xs text-muted-foreground">{option.description}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {option.description}
+                      </span>
                     </div>
                   </SelectItem>
                 ))}
@@ -320,9 +446,11 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
-            {value.datePreset && value.datePreset !== 'All' && (
+            {value.datePreset && value.datePreset !== "All" && (
               <Badge
-                className={`text-xs border transition-colors ${getDatePresetBadgeStyle(value.datePreset)}`}
+                className={`text-xs border transition-colors ${getDatePresetBadgeStyle(
+                  value.datePreset
+                )}`}
               >
                 {value.datePreset}
               </Badge>
@@ -330,23 +458,27 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             {value.categories?.map((category) => (
               <Badge
                 key={category}
-                className={`text-xs border transition-colors ${getCategoryBadgeStyle(category)}`}
+                className={`text-xs border transition-colors ${getCategoryBadgeStyle(
+                  category
+                )}`}
               >
                 {category}
               </Badge>
             ))}
             {value.distance && (
               <Badge
-                className={`text-xs border transition-colors ${getDistanceBadgeStyle(value.distance)}`}
+                className={`text-xs border transition-colors ${getDistanceBadgeStyle(
+                  value.distance
+                )}`}
               >
                 &lt;{value.distance} mi
               </Badge>
             )}
-            {value.rankBy && value.rankBy !== 'score' && (
-              <Badge
-                className="text-xs border transition-colors bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
-              >
-                Sort: {rankingOptions.find(opt => opt.value === value.rankBy)?.label || value.rankBy}
+            {value.rankBy && value.rankBy !== "score" && (
+              <Badge className="text-xs border transition-colors bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100">
+                Sort:{" "}
+                {rankingOptions.find((opt) => opt.value === value.rankBy)
+                  ?.label || value.rankBy}
               </Badge>
             )}
             <Button
@@ -374,7 +506,10 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                 <Filter className="w-4 h-4 mr-2" />
                 Filters
                 {activeFiltersCount > 0 && (
-                  <Badge variant="secondary" className="ml-2 h-5 w-5 rounded-full p-0 text-xs">
+                  <Badge
+                    variant="secondary"
+                    className="ml-2 h-5 w-5 rounded-full p-0 text-xs"
+                  >
                     {activeFiltersCount}
                   </Badge>
                 )}
@@ -391,9 +526,11 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters Display */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
-            {value.datePreset && value.datePreset !== 'All' && (
+            {value.datePreset && value.datePreset !== "All" && (
               <Badge
-                className={`text-xs border transition-colors ${getDatePresetBadgeStyle(value.datePreset)}`}
+                className={`text-xs border transition-colors ${getDatePresetBadgeStyle(
+                  value.datePreset
+                )}`}
               >
                 {value.datePreset}
               </Badge>
@@ -401,23 +538,27 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             {value.categories?.map((category) => (
               <Badge
                 key={category}
-                className={`text-xs border transition-colors ${getCategoryBadgeStyle(category)}`}
+                className={`text-xs border transition-colors ${getCategoryBadgeStyle(
+                  category
+                )}`}
               >
                 {category}
               </Badge>
             ))}
             {value.distance && (
               <Badge
-                className={`text-xs border transition-colors ${getDistanceBadgeStyle(value.distance)}`}
+                className={`text-xs border transition-colors ${getDistanceBadgeStyle(
+                  value.distance
+                )}`}
               >
                 &lt;{value.distance} mi
               </Badge>
             )}
-            {value.rankBy && value.rankBy !== 'score' && (
-              <Badge
-                className="text-xs border transition-colors bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
-              >
-                Sort: {rankingOptions.find(opt => opt.value === value.rankBy)?.label || value.rankBy}
+            {value.rankBy && value.rankBy !== "score" && (
+              <Badge className="text-xs border transition-colors bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100">
+                Sort:{" "}
+                {rankingOptions.find((opt) => opt.value === value.rankBy)
+                  ?.label || value.rankBy}
               </Badge>
             )}
           </div>
