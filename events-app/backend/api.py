@@ -6,6 +6,10 @@ from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
+import logging
+
+# Configure logging
+logger = logging.getLogger(__name__)
 
 # Use try/except to support both import styles (for compatibility)
 try:
@@ -59,6 +63,8 @@ class EventOut(BaseModel):
     venue_name: Optional[str] = None
     city: Optional[str] = None
     state: Optional[str] = None
+    provider: Optional[str] = None
+    organizer_name: Optional[str] = None
     distance_mi: Optional[float] = None
     score: float = 0.0
     explanations: Optional[List[str]] = None
@@ -214,18 +220,121 @@ def health_check():
     return {"ok": True}
 
 
+@app.get("/admin/ingest/runs")
+def get_ingest_runs(
+    source: Optional[str] = Query(None, description="Filter by source"),
+    limit: int = Query(50, description="Number of runs to return"),
+    status: Optional[str] = Query(None, description="Filter by status (running, completed, failed)")
+):
+    """Get ingestion job runs summary."""
+    try:
+        with engine.begin() as conn:
+            # Build query
+            query = "SELECT * FROM ingest_jobs WHERE 1=1"
+            params = {}
+            
+            if source:
+                query += " AND source = :source"
+                params['source'] = source
+            
+            if status:
+                query += " AND status = :status"
+                params['status'] = status
+            
+            query += " ORDER BY start_time DESC LIMIT :limit"
+            params['limit'] = limit
+            
+            result = conn.execute(text(query), params)
+            runs = result.fetchall()
+            
+            # Convert to list of dictionaries
+            runs_data = []
+            for run in runs:
+                runs_data.append({
+                    'job_id': run.job_id,
+                    'source': run.source,
+                    'start_time': run.start_time.isoformat(),
+                    'end_time': run.end_time.isoformat() if run.end_time else None,
+                    'status': run.status,
+                    'rows_inserted': run.rows_inserted,
+                    'rows_updated': run.rows_updated,
+                    'rows_failed': run.rows_failed,
+                    'errors': run.errors,
+                    'params': run.params,
+                    'duration_seconds': (
+                        (run.end_time - run.start_time).total_seconds() 
+                        if run.end_time else None
+                    )
+                })
+            
+            return {
+                'runs': runs_data,
+                'total': len(runs_data),
+                'filters': {
+                    'source': source,
+                    'status': status,
+                    'limit': limit
+                }
+            }
+            
+    except Exception as e:
+        logger.error(f"Error fetching ingest runs: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch ingest runs")
+
+
+@app.get("/events-mock", response_model=EventsResponse)
+def list_events_mock(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=50),
+) -> EventsResponse:
+    """Mock events endpoint for when database is unavailable."""
+    from datetime import datetime, timedelta
+    
+    # Generate mock events
+    mock_events = []
+    for i in range(min(page_size, 10)):
+        start_date = datetime.now() + timedelta(days=i+1)
+        mock_events.append({
+            "id": f"mock-{i}",
+            "title": f"Baltimore Event {i+1}: Tech Meetup",
+            "description": "This is a sample event for testing purposes when the database is unavailable.",
+            "start_at": start_date.isoformat() + "Z",
+            "end_at": (start_date + timedelta(hours=2)).isoformat() + "Z",
+            "url": f"https://example.com/event-{i}",
+            "venue_name": f"Baltimore Venue {i+1}",
+            "address_line1": "123 Main St",
+            "city": "Baltimore",
+            "state": "MD",
+            "lat": 39.2904 + (i * 0.01),
+            "lon": -76.6122 + (i * 0.01),
+            "category": ["Technology", "Arts", "Sports", "Music", "Food"][i % 5],
+            "provider": "mock",
+            "organizer_name": f"Mock Organizer {i+1}",
+            "price": None if i % 2 == 0 else f"${10 + i * 5}",
+            "created_at": datetime.now().isoformat() + "Z",
+            "updated_at": datetime.now().isoformat() + "Z"
+        })
+    
+    return EventsResponse(
+        items=mock_events,
+        total=50,  # Mock total
+        page=page,
+        page_size=page_size,
+        total_pages=(50 + page_size - 1) // page_size
+    )
+
 @app.get("/events", response_model=EventsResponse)
 def list_events(
     page: int = Query(1, ge=1),
     # Cap page_size at 50 for perf (C6)
-    page_size: int = Query(20, ge=1, le=50),
+    page_size: int = Query(12, ge=1, le=50),
     # Existing sorting modes remain
     rank_by: str = Query(
         "score",
         description="Ranking: 'score', 'date_asc', 'date_desc', 'distance', 'title_asc', 'title_desc'",
     ),
-    lat: float = Query(39.3302, description="User latitude for distance calculation"),
-    lon: float = Query(-76.6219, description="User longitude for distance calculation"),
+    lat: float = Query(39.3299013, description="User latitude for distance calculation (Johns Hopkins University)"),
+    lon: float = Query(-76.6230926, description="User longitude for distance calculation (Johns Hopkins University)"),
     # New Person C params
     profile_id: Optional[UUID] = Query(None, description="Profile for personalization"),
     strategy: Optional[Literal["bandit", "classic"]] = Query(
@@ -238,6 +347,9 @@ def list_events(
     - If rank_by == 'score': compute score using 'classic' or 'bandit' (default picks bandit when profile_id present).
       Re-rank in memory, then paginate.
     """
+    # Use real database data (database is working again)
+    logger.info(f"Fetching real events from database - page {page}, size {page_size}")
+    
     now = datetime.now(timezone.utc)
 
     with engine.connect() as conn:
@@ -267,15 +379,19 @@ def list_events(
             set search_path=app,public;
             SELECT e.id, e.title, e.start_at, e.end_at, e.url,
                    c.name AS category, e.venue_name, e.city, e.state,
+                   e.provider, e.organizer_name,
                    CASE
+                       WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
+                           CAST(6371 * acos(
+                               cos(radians(39.3299013)) * cos(radians(e.lat)) * 
+                               cos(radians(e.lon) - radians(-76.6230926)) + 
+                               sin(radians(39.3299013)) * sin(radians(e.lat))
+                           ) * 0.621371 AS DECIMAL(10,1))
                        WHEN e.city = 'Baltimore' THEN 0.5
                        WHEN e.city ILIKE '%towson%' THEN 5.2
                        WHEN e.city ILIKE '%columbia%' THEN 12.1
                        WHEN e.city ILIKE '%annapolis%' THEN 25.8
                        WHEN e.city ILIKE '%washington%' THEN 35.2
-                       WHEN e.venue_name ILIKE '%inner harbor%' THEN 0.3
-                       WHEN e.venue_name ILIKE '%fells point%' THEN 1.2
-                       WHEN e.venue_name ILIKE '%canton%' THEN 1.8
                        ELSE 5.0
                    END AS distance_mi
             FROM events e
@@ -300,6 +416,8 @@ def list_events(
                     venue_name=r["venue_name"] or "TBD",
                     city=r["city"] or "Baltimore",
                     state=r["state"] or "MD",
+                    provider=r["provider"],
+                    organizer_name=r["organizer_name"],
                     distance_mi=float(r["distance_mi"]) if r["distance_mi"] is not None else None,
                     score=0.0,
                     explanations=None,
@@ -325,15 +443,19 @@ def list_events(
         set search_path=app,public;
         SELECT e.id, e.title, e.start_at, e.end_at, e.url,
                c.name AS category, e.venue_name, e.city, e.state,
+               e.provider, e.organizer_name,
                CASE
+                   WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
+                       CAST(6371 * acos(
+                           cos(radians(39.3299013)) * cos(radians(e.lat)) * 
+                           cos(radians(e.lon) - radians(-76.6230926)) + 
+                           sin(radians(39.3299013)) * sin(radians(e.lat))
+                       ) * 0.621371 AS DECIMAL(10,1))
                    WHEN e.city = 'Baltimore' THEN 0.5
                    WHEN e.city ILIKE '%towson%' THEN 5.2
                    WHEN e.city ILIKE '%columbia%' THEN 12.1
                    WHEN e.city ILIKE '%annapolis%' THEN 25.8
                    WHEN e.city ILIKE '%washington%' THEN 35.2
-                   WHEN e.venue_name ILIKE '%inner harbor%' THEN 0.3
-                   WHEN e.venue_name ILIKE '%fells point%' THEN 1.2
-                   WHEN e.venue_name ILIKE '%canton%' THEN 1.8
                    ELSE 5.0
                END AS distance_mi
         FROM events e
@@ -408,6 +530,8 @@ def list_events(
                     venue_name=r["venue_name"] or "TBD",
                     city=r["city"] or "Baltimore",
                     state=r["state"] or "MD",
+                    provider=r["provider"],
+                    organizer_name=r["organizer_name"],
                     distance_mi=distance,
                     score=float(score_val),
                     explanations=explanations,
@@ -445,6 +569,30 @@ def _validate_profile_id_header(x_profile_id: Optional[str]) -> Optional[UUID]:
         )
 
 
+@app.post("/profiles-mock", response_model=ProfileResponse, status_code=201, tags=["Profiles"])
+def create_profile_mock(
+    profile_data: ProfileCreate,
+    x_profile_id: Optional[str] = Header(None, description="Optional profile ID to use (must be valid UUID)"),
+):
+    """
+    [MOCK] Create a mock user profile when database is unavailable.
+    """
+    from datetime import datetime
+    
+    profile_id = uuid4()
+    user_id = profile_data.user_id if profile_data.user_id else uuid4()
+    email = profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
+
+    # Return mock profile without database access
+    return ProfileResponse(
+        id=profile_id,
+        user_id=user_id,
+        username=profile_data.username or f"user_{str(profile_id)[:8]}",
+        email=email,
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+    )
+
 @app.post("/profiles", response_model=ProfileResponse, status_code=201, tags=["Profiles"])
 def create_profile(
     profile_data: ProfileCreate,
@@ -453,6 +601,14 @@ def create_profile(
     """
     [B1] Create a new user profile and initialize bandit state.
     """
+    # Temporary fallback to mock when database is unavailable
+    try:
+        # Quick database test
+        run_sql(text("SELECT 1")).scalar()
+    except Exception:
+        # Database unavailable, use mock
+        return create_profile_mock(profile_data, x_profile_id)
+    
     _validate_profile_id_header(x_profile_id)
 
     profile_id = uuid4()
@@ -494,11 +650,27 @@ def create_profile(
         raise HTTPException(status_code=500, detail=f"Failed to create profile: {str(e)}")
 
 
+@app.get("/interests-mock", response_model=List[InterestOut], tags=["Interests"])
+def get_interests_mock():
+    """Mock interests endpoint for when database is unavailable."""
+    from uuid import uuid4
+    return [
+        InterestOut(id=uuid4(), slug="music", name="Music", description="Concerts, festivals, live performances", icon="🎵", color="#FF6B6B"),
+        InterestOut(id=uuid4(), slug="sports", name="Sports", description="Games, matches, fitness events", icon="⚽", color="#4ECDC4"),
+        InterestOut(id=uuid4(), slug="food", name="Food & Drink", description="Restaurants, tastings, food festivals", icon="🍽️", color="#45B7D1"),
+        InterestOut(id=uuid4(), slug="arts", name="Arts & Culture", description="Museums, galleries, theater", icon="🎨", color="#96CEB4"),
+        InterestOut(id=uuid4(), slug="technology", name="Technology", description="Tech meetups, conferences, workshops", icon="💻", color="#FFEAA7"),
+        InterestOut(id=uuid4(), slug="outdoors", name="Outdoors", description="Hiking, parks, outdoor activities", icon="🌲", color="#DDA0DD")
+    ]
+
 @app.get("/interests", response_model=List[InterestOut], tags=["Interests"])
 def get_interests(x_profile_id: Optional[str] = Header(None, description="Optional profile ID (unused here)")):
     """
     [B2] Get the catalog of all available interests.
     """
+    # Use real database data (database is working again)
+    logger.info("Fetching real interests from database")
+        
     _validate_profile_id_header(x_profile_id)
 
     rows = run_sql(
@@ -640,6 +812,9 @@ def get_profile_interests(
     """
     [B4] Get user's interest preferences.
     """
+    # Use real database data (database is working again)
+    logger.info(f"Fetching real profile interests for profile {profile_id}")
+        
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
 

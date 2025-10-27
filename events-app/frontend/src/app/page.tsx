@@ -106,11 +106,16 @@ export default function Home() {
         console.log('Backend API failed, using mock data:', apiError);
         setBackendConnected(false);
 
-        // Use mock data as fallback
-        const result = await fetchEventsMock(pageNum, 12);
-        setTotalPages(Math.ceil(result.total / 12));
-        setEvents(result.items);
-        setCurrentPage(pageNum);
+        try {
+          // Use mock data as fallback
+          const result = await fetchEventsMock(pageNum, 12);
+          setTotalPages(Math.ceil(result.total / 12));
+          setEvents(result.items);
+          setCurrentPage(pageNum);
+        } catch (mockError) {
+          console.error('Mock data also failed:', mockError);
+          throw new Error('Both API and mock data failed to load');
+        }
       }
     } catch (err) {
       setError('Failed to load events. Please try again.');
@@ -212,10 +217,10 @@ export default function Home() {
 
   // Reload events when filters change
   useEffect(() => {
-    if (events.length > 0 && !profileLoading) {
+    if (!profileLoading) {
       loadEvents(1);
     }
-  }, [filters.datePreset, filters.categories, filters.distance, filters.rankBy, profileLoading, events.length, loadEvents]);
+  }, [filters.datePreset, filters.categories, filters.distance, filters.rankBy, profileLoading, loadEvents]);
 
   // Reload events when interests change
   useEffect(() => {

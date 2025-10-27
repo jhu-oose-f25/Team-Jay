@@ -11,7 +11,16 @@ DATABASE_URL = os.getenv(
 )
 
 # Shared SQLAlchemy engine reused across the backend.
-engine: Engine = create_engine(DATABASE_URL, connect_args={"sslmode": "require"})
+# Optimized for Supabase connection limits
+engine: Engine = create_engine(
+    DATABASE_URL, 
+    connect_args={"sslmode": "require"},
+    pool_size=2,         # Reduced for Supabase limits
+    max_overflow=3,      # Reduced overflow
+    pool_pre_ping=True,  # Validate connections before use
+    pool_recycle=1800,   # Recycle connections every 30 minutes
+    pool_timeout=30,     # Timeout after 30 seconds
+)
 
 
 def run_sql(query: Any, params: Mapping[str, Any] | None = None) -> CursorResult[Any]:
