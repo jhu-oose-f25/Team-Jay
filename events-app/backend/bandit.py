@@ -162,12 +162,21 @@ def build_features(
       0..5: per-interest overlap in INTEREST_ORDER (p*w)
       6:    recency factor  = 1 / (1 + max(hours, 0))
       7:    distance factor = 1 / (1 + max(miles,0)/10), or 1.0 if unknown
+      
+    If profile_vec is empty, use small exploration weights for all interests.
     """
     feats: List[float] = []
-    for slug in INTEREST_ORDER:
-        p = profile_vec.get(slug, 0.0)
-        e = event_vec.get(slug, 0.0)
-        feats.append(p * e)
+    
+    # Handle empty profile case - give small exploration weights
+    if not profile_vec:
+        for slug in INTEREST_ORDER:
+            e = event_vec.get(slug, 0.0)
+            feats.append(0.1 * e)  # Small exploration weight
+    else:
+        for slug in INTEREST_ORDER:
+            p = profile_vec.get(slug, 0.0)
+            e = event_vec.get(slug, 0.0)
+            feats.append(p * e)
 
     rec = 1.0 / (1.0 + max(recency, 0.0))
     if distance is None:
@@ -313,10 +322,27 @@ def classic_score(
     event_vec: Dict[str, float],
     *,
     recency: float,
-    distance: float | None = None,
+    distance: Optional[float],
     feedback_component: float = 0.0,
 ) -> float:
+    """
+    Baseline scorer: weighted sum of interest overlap + recency + distance.
+    Weights via env (defaults: 0.6, 0.3, 0.1)
+    
+    If user has no interests (empty profile_vec), fall back to recency + distance scoring.
+    """
     wi, wr, wf = get_classic_weights()
+    
+    # Handle empty profile case
+    if not profile_vec:
+        # Pure recency + distance scoring when no interests
+        r = recency_score_from_hours(recency)
+        d = 0.0
+        if distance is not None:
+            d = max(0.0, min(1.0, 1.0 / (1.0 + distance / 5.0)))
+            r = 0.9 * r + 0.1 * d
+        return r  # Pure recency-based scoring
+    
     i = interest_overlap(profile_vec, event_vec)  # [0..1] approx
     r = recency_score_from_hours(recency)        # [0..1]
     f = max(-1.0, min(1.0, feedback_component)) # [-1..1] ➜ rescale to [0..1] for blending
@@ -338,7 +364,34 @@ def build_explanations(
     *,
     fb_interest_map: Dict[str, float] | None = None,
 ) -> List[str]:
+    """
+    Build explanation strings for why an event was recommended.
+    
+    If profile_vec is empty, provide generic explanations based on recency and event properties.
+    """
     reasons: List[str] = []
+    
+    # Handle empty profile case
+    if not profile_vec:
+        reasons.append("Showing events happening soon")
+        
+        # Add explanations based on event properties
+        if event_vec.get('music', 0) > 0.5:
+            reasons.append("Music event")
+        if event_vec.get('arts', 0) > 0.5:
+            reasons.append("Arts & culture")
+        if event_vec.get('social', 0) > 0.5:
+            reasons.append("Social gathering")
+        if event_vec.get('outdoors', 0) > 0.5:
+            reasons.append("Outdoor activity")
+        if event_vec.get('tech', 0) > 0.5:
+            reasons.append("Technology focused")
+        if event_vec.get('volunteering', 0) > 0.5:
+            reasons.append("Community service")
+            
+        return reasons if reasons else ["Popular event"]
+    
+    # Original logic for users with interests
     # Interest matches (top 2 slugs by contribution)
     contribs = []
     for slug, e_w in event_vec.items():
