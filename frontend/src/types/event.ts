@@ -32,6 +32,7 @@ export interface EventItem {
   endAt?: string;  // ISO
   venue: Venue;
   organizer: Organizer;
+  provider?: string; // Source/provider (e.g., 'ticketmaster', 'eventbrite', 'jhu_events')
   distanceMiles?: number;
   categories: Category[];
   thumbnailUrl?: string;
