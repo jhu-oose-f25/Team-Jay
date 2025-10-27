@@ -19,20 +19,28 @@ interface EventCardProps {
 const categoryEmojis: Record<string, string> = {
   Music: '🎵',
   Arts: '🎨',
+  'Arts & Theatre': '🎭',
+  Academic: '🎓',
+  Sports: '⚽',
   Volunteering: '🤝',
   Tech: '💻',
   Social: '🗣️',
   Outdoors: '🌿',
+  Miscellaneous: '📋',
   Other: '⭐'
 };
 
 const categoryColors: Record<string, string> = {
   Music: 'bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20',
   Arts: 'bg-[var(--lavender)]/10 text-[var(--lavender)] border-[var(--lavender)]/20',
+  'Arts & Theatre': 'bg-purple-100 text-purple-700 border-purple-200',
+  Academic: 'bg-blue-100 text-blue-700 border-blue-200',
+  Sports: 'bg-green-100 text-green-700 border-green-200',
   Volunteering: 'bg-[var(--mint)]/10 text-[var(--mint)] border-[var(--mint)]/20',
   Tech: 'bg-blue-100 text-blue-700 border-blue-200',
   Social: 'bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20',
   Outdoors: 'bg-green-100 text-green-700 border-green-200',
+  Miscellaneous: 'bg-gray-100 text-gray-700 border-gray-200',
   Other: 'bg-gray-100 text-gray-700 border-gray-200'
 };
 
