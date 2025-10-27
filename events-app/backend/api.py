@@ -24,7 +24,6 @@ try:
 
     from backend.dedupe import get_event_aliases, get_canonical_event
     from backend.integrity_checks import run_all_checks
-    from backend.category_mapper import category_mapper
 except ModuleNotFoundError:
     from db import run_sql, engine
     from bandit import (
@@ -56,16 +55,6 @@ def _as_aware_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-
-def _map_category(source_category: str, title: str, description: str, provider: str) -> str:
-    """Map source category to frontend category using the category mapper."""
-    try:
-        mapping = category_mapper.map_category(source_category, title, description, provider)
-        return mapping.frontend_category
-    except Exception as e:
-        logger.warning(f"Category mapping failed for '{source_category}': {e}")
-        return "Other"
 
 
 class EventOut(BaseModel):
@@ -428,7 +417,7 @@ def list_events(
                     start_at=r["start_at"],
                     end_at=r["end_at"],
                     url=r["url"],
-                    category=self._map_category(r["category"], r["title"], r.get("description", ""), r["provider"]),
+                    category=r["category"] or "Other",
                     venue_name=r["venue_name"] or "TBD",
                     city=r["city"] or "Baltimore",
                     state=r["state"] or "MD",
@@ -498,12 +487,6 @@ def list_events(
             # Ensure bandit state exists (safe no-op if already there)
             ensure_bandit_state(profile_id)
             profile_vec = load_profile_vector(profile_id)
-            
-            # If user has no interests, provide default balanced preferences
-            if not profile_vec:
-                # Give equal small weights to all interests for exploration
-                for slug in INTEREST_ORDER:
-                    profile_vec[slug] = 0.1
 
         # Optional bandit state
         A_inv = None
@@ -561,7 +544,7 @@ def list_events(
                     start_at=r["start_at"],
                     end_at=r["end_at"],
                     url=r["url"],
-                    category=self._map_category(r["category"], r["title"], r.get("description", ""), r["provider"]),
+                    category=r["category"] or "Other",
                     venue_name=r["venue_name"] or "TBD",
                     city=r["city"] or "Baltimore",
                     state=r["state"] or "MD",
