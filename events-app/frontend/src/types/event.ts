@@ -1,4 +1,16 @@
-export type Category = 'Music' | 'Arts' | 'Volunteering' | 'Tech' | 'Social' | 'Outdoors' | 'Other';
+export type Category =
+  | "Music"
+  | "Arts"
+  | "Theatre"
+  | "Social"
+  | "Sports"
+  | "Academic"
+  | "Film"
+  | "Tech"
+  | "Volunteering"
+  | "Outdoors"
+  | "Food"
+  | "Other";
 
 export interface Venue {
   id: string;
@@ -29,7 +41,7 @@ export interface EventItem {
   title: string;
   description?: string;
   startAt: string; // ISO
-  endAt?: string;  // ISO
+  endAt?: string; // ISO
   venue: Venue;
   organizer: Organizer;
   provider?: string; // Source/provider (e.g., 'ticketmaster', 'eventbrite', 'jhu_events')

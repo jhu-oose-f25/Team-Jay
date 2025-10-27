@@ -260,12 +260,21 @@ def build_features(
       0..5: per-interest overlap in INTEREST_ORDER (p*w)
       6:    recency factor  = 1 / (1 + max(hours, 0))
       7:    distance factor = 1 / (1 + max(miles,0)/10), or 1.0 if unknown
+      
+    If profile_vec is empty, use small exploration weights for all interests.
     """
     feats: List[float] = []
-    for slug in INTEREST_ORDER:
-        p = profile_vec.get(slug, 0.0)
-        e = event_vec.get(slug, 0.0)
-        feats.append(p * e)
+    
+    # Handle empty profile case - give small exploration weights
+    if not profile_vec:
+        for slug in INTEREST_ORDER:
+            e = event_vec.get(slug, 0.0)
+            feats.append(0.1 * e)  # Small exploration weight
+    else:
+        for slug in INTEREST_ORDER:
+            p = profile_vec.get(slug, 0.0)
+            e = event_vec.get(slug, 0.0)
+            feats.append(p * e)
 
     rec = 1.0 / (1.0 + max(recency, 0.0))
     if distance is None:
@@ -423,19 +432,13 @@ def classic_score(
     event_vec: Dict[str, float],
     *,
     recency: float,
-    distance: float | None = None,
+    distance: Optional[float],
     feedback_component: float = 0.0,
 ) -> float:
-    """
-    Feedback-aware classic scorer:
-      score = wi * interest + wr * recency' + wf * feedback
-    where feedback ∈ [-1,1] is mapped to [0,1] for blending,
-    and recency' has a small distance nudge folded in.
-    """
     wi, wr, wf = get_classic_weights()
-    i = interest_overlap(profile_vec, event_vec)       # [0..1] approx
-    r = recency_score_from_hours(recency)              # [0..1]
-    f = max(-1.0, min(1.0, feedback_component))       # [-1..1]
+    i = interest_overlap(profile_vec, event_vec)  # [0..1] approx
+    r = recency_score_from_hours(recency)        # [0..1]
+    f = max(-1.0, min(1.0, feedback_component)) # [-1..1] ➜ rescale to [0..1] for blending
     f01 = 0.5 * (f + 1.0)
 
     # Optional small distance nudge (closer a bit better).
@@ -576,14 +579,9 @@ def build_explanations(
     profile_vec: Dict[str, float],
     fb_interest_map: Dict[str, float] | None = None,
 ) -> List[str]:
-    """
-    Simple textual reasons. Includes interest matches and (if applicable)
-    a feedback-based reason.
-    """
     reasons: List[str] = []
-
-    # Interest matches (top 2 by contribution)
-    contribs: List[Tuple[str, float]] = []
+    # Interest matches (top 2 slugs by contribution)
+    contribs = []
     for slug, e_w in event_vec.items():
         u_w = profile_vec.get(slug, 0.0)
         c = e_w * u_w
