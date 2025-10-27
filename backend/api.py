@@ -17,20 +17,21 @@ try:
     from backend.bandit import (
         INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
         ensure_bandit_state, load_linucb_state,
-        build_features, classic_score, linucb_score, build_explanations,
-        fetch_feedback_interest_map, feedback_score_for_event,
-        process_feedback_learning
+        build_features_v2, classic_score, linucb_score, build_explanations,
+        fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
+        build_explanations_rich, 
     )
+
     from backend.dedupe import get_event_aliases, get_canonical_event
     from backend.integrity_checks import run_all_checks
 except ModuleNotFoundError:
     from db import run_sql, engine
     from bandit import (
-        INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
-        ensure_bandit_state, load_linucb_state,
-        build_features, classic_score, linucb_score, build_explanations,
-        fetch_feedback_interest_map, feedback_score_for_event,
-        process_feedback_learning
+        INTEREST_ORDER, build_features_v2,          
+        classic_score, linucb_score,
+        fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
+        build_explanations_rich,    
+        feature_dim, load_profile_vector, load_event_interest_matrix,
     )
     from dedupe import get_event_aliases, get_canonical_event
     from integrity_checks import run_all_checks
@@ -506,7 +507,13 @@ def list_events(
             fb_component = feedback_score_for_event(evec, fb_interest_map) if profile_id else 0.0
 
             if effective_strategy == "bandit" and A_inv is not None and theta is not None and alpha is not None:
-                feats = build_features(profile_vec, evec, recency=recency, distance=distance)
+                # inside list_events scoring loop (when strategy == "bandit")
+                feats = build_features_v2(
+                    profile_vec, evec,
+                    start_at=r["start_at"],
+                    city=r["city"],
+                    venue_name=r["venue_name"],
+                )
                 score_val = linucb_score(A_inv, theta, alpha, feats)
             else:
                 score_val = classic_score(
@@ -515,12 +522,19 @@ def list_events(
 
             explanations = None
             if explain:
-                explanations = build_explanations(
+                explanations = build_explanations_rich(
                     event_title=r["title"],
                     event_vec=evec,
                     profile_vec=profile_vec,
-                    fb_interest_map=fb_interest_map if profile_id else None,  # ← NEW
+                    start_at=r["start_at"],
+                    city=r["city"],
+                    venue_name=r["venue_name"],
+                    theta=theta,                         # can be None; function handles it
+                    fb_interest_map=fb_interest_map
                 )
+            else:
+                explanations = None
+
 
 
             scored.append(
@@ -633,9 +647,11 @@ def create_profile(
         )
 
         # Bandit state init: dim = number of interests in INTEREST_ORDER + 2 additional features
-        dim = len(INTEREST_ORDER) + 2  # 6 interests + recency + distance = 8
+        # Bandit state init: use the full v2 feature dim
+        dim = feature_dim()
         identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
         zero_vector = [0.0] * dim
+
 
         run_sql(
             text(
