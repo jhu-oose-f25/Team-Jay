@@ -1,6 +1,7 @@
-import { EventItem, Category } from '@/types/event';
+import { EventItem, Category } from "@/types/event";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:8000';
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
 
 export interface ApiEvent {
   id: string;
@@ -36,22 +37,25 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
     endAt: apiEvent.end_at,
     venue: {
       id: `venue-${apiEvent.id}`,
-      name: apiEvent.venue_name || 'Unknown Venue',
-      address: apiEvent.venue_name || 'Unknown Venue',
-      city: apiEvent.city || 'Baltimore',
-      state: apiEvent.state || 'MD'
+      name: apiEvent.venue_name || "Unknown Venue",
+      address: apiEvent.venue_name || "Unknown Venue",
+      city: apiEvent.city || "Baltimore",
+      state: apiEvent.state || "MD",
     },
     organizer: {
       id: `org-${apiEvent.id}`,
-      name: apiEvent.organizer_name || apiEvent.provider || 'Event Organizer'
+      name: apiEvent.organizer_name || apiEvent.provider || "Event Organizer",
     },
     provider: apiEvent.provider,
     distanceMiles: apiEvent.distance_mi,
-    categories: apiEvent.category ? [apiEvent.category as Category] : ['Other'],
+    categories:
+      apiEvent.category && apiEvent.category !== "Uncategorized"
+        ? [apiEvent.category as Category]
+        : ["Other"],
     thumbnailUrl: undefined,
     popularity: Math.round(apiEvent.score * 100),
-    reasonBlurb: apiEvent.score > 0.8 ? 'Highly recommended' : 'Popular event',
-    explanations: apiEvent.explanations
+    reasonBlurb: apiEvent.score > 0.8 ? "Highly recommended" : "Popular event",
+    explanations: apiEvent.explanations,
   };
 }
 
@@ -67,10 +71,10 @@ export async function fetchEventsFromAPI(
     lon?: number;
     rankBy?: string;
     profileId?: string;
-    strategy?: 'bandit' | 'classic';
+    strategy?: "bandit" | "classic";
     explain?: boolean;
   }
-): Promise<{ items: EventItem[], total: number, totalPages?: number }> {
+): Promise<{ items: EventItem[]; total: number; totalPages?: number }> {
   try {
     const params = new URLSearchParams({
       page: page.toString(),
@@ -78,47 +82,52 @@ export async function fetchEventsFromAPI(
     });
 
     if (filters?.dateStart) {
-      params.append('date_start', filters.dateStart);
+      params.append("date_start", filters.dateStart);
     }
     if (filters?.dateEnd) {
-      params.append('date_end', filters.dateEnd);
+      params.append("date_end", filters.dateEnd);
     }
     if (filters?.category) {
-      params.append('category', filters.category);
+      params.append("category", filters.category);
     }
     if (filters?.distanceMi) {
-      params.append('distance_mi', filters.distanceMi.toString());
+      params.append("distance_mi", filters.distanceMi.toString());
     }
     if (filters?.lat) {
-      params.append('lat', filters.lat.toString());
+      params.append("lat", filters.lat.toString());
     }
     if (filters?.lon) {
-      params.append('lon', filters.lon.toString());
+      params.append("lon", filters.lon.toString());
     }
     if (filters?.rankBy) {
-      params.append('rank_by', filters.rankBy);
+      params.append("rank_by", filters.rankBy);
     }
     if (filters?.profileId) {
-      params.append('profile_id', filters.profileId);
+      params.append("profile_id", filters.profileId);
     }
     if (filters?.strategy) {
-      params.append('strategy', filters.strategy);
+      params.append("strategy", filters.strategy);
     }
     if (filters?.explain) {
-      params.append('explain', filters.explain.toString());
+      params.append("explain", filters.explain.toString());
     }
 
-    const response = await fetch(`${API_BASE_URL}/events?${params.toString()}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      // Add timeout to prevent hanging requests
-      signal: AbortSignal.timeout(10000), // 10 second timeout
-    });
+    const response = await fetch(
+      `${API_BASE_URL}/events?${params.toString()}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        // Add timeout to prevent hanging requests
+        signal: AbortSignal.timeout(10000), // 10 second timeout
+      }
+    );
 
     if (!response.ok) {
-      throw new Error(`API request failed: ${response.status} ${response.statusText}`);
+      throw new Error(
+        `API request failed: ${response.status} ${response.statusText}`
+      );
     }
 
     const apiResponse: ApiEventsResponse = await response.json();
@@ -129,10 +138,10 @@ export async function fetchEventsFromAPI(
     return {
       items,
       total: apiResponse.total,
-      totalPages: apiResponse.total_pages
+      totalPages: apiResponse.total_pages,
     };
   } catch (error) {
-    console.error('Error fetching events from API:', error);
+    console.error("Error fetching events from API:", error);
     throw error;
   }
 }
@@ -143,7 +152,7 @@ export async function checkBackendHealth(): Promise<boolean> {
     const data = await response.json();
     return data.ok === true;
   } catch (error) {
-    console.error('Backend health check failed:', error);
+    console.error("Backend health check failed:", error);
     return false;
   }
 }
@@ -188,23 +197,27 @@ export interface UserInterestsResponse {
   interests: UserInterest[];
 }
 
-export async function createProfile(profileData?: ProfileCreate): Promise<ProfileResponse> {
+export async function createProfile(
+  profileData?: ProfileCreate
+): Promise<ProfileResponse> {
   try {
     const response = await fetch(`${API_BASE_URL}/profiles`, {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Content-Type': 'application/json',
+        "Content-Type": "application/json",
       },
       body: JSON.stringify(profileData || {}),
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to create profile: ${response.status} ${response.statusText}`);
+      throw new Error(
+        `Failed to create profile: ${response.status} ${response.statusText}`
+      );
     }
 
     return await response.json();
   } catch (error) {
-    console.error('Error creating profile:', error);
+    console.error("Error creating profile:", error);
     throw error;
   }
 }
@@ -212,14 +225,16 @@ export async function createProfile(profileData?: ProfileCreate): Promise<Profil
 export async function getInterests(): Promise<Interest[]> {
   try {
     const response = await fetch(`${API_BASE_URL}/interests`);
-    
+
     if (!response.ok) {
-      throw new Error(`Failed to fetch interests: ${response.status} ${response.statusText}`);
+      throw new Error(
+        `Failed to fetch interests: ${response.status} ${response.statusText}`
+      );
     }
 
     return await response.json();
   } catch (error) {
-    console.error('Error fetching interests:', error);
+    console.error("Error fetching interests:", error);
     throw error;
   }
 }
@@ -230,47 +245,58 @@ export async function updateProfileInterests(
   replace: boolean = false
 ): Promise<void> {
   try {
-    const query = replace ? '?replace=true' : '';
-    const response = await fetch(`${API_BASE_URL}/profiles/${profileId}/interests${query}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(preferences),
-    });
+    const query = replace ? "?replace=true" : "";
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/interests${query}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(preferences),
+      }
+    );
 
     if (!response.ok) {
-      let detail = '';
+      let detail = "";
       try {
         const data = await response.json();
-        detail = data?.detail ? ` - ${JSON.stringify(data.detail)}` : '';
+        detail = data?.detail ? ` - ${JSON.stringify(data.detail)}` : "";
       } catch {
         try {
           const text = await response.text();
-          detail = text ? ` - ${text}` : '';
+          detail = text ? ` - ${text}` : "";
         } catch {
           // ignore
         }
       }
-      throw new Error(`Failed to update interests: ${response.status} ${response.statusText}${detail}`);
+      throw new Error(
+        `Failed to update interests: ${response.status} ${response.statusText}${detail}`
+      );
     }
   } catch (error) {
-    console.error('Error updating interests:', error);
+    console.error("Error updating interests:", error);
     throw error;
   }
 }
 
-export async function getProfileInterests(profileId: string): Promise<UserInterestsResponse> {
+export async function getProfileInterests(
+  profileId: string
+): Promise<UserInterestsResponse> {
   try {
-    const response = await fetch(`${API_BASE_URL}/profiles/${profileId}/interests`);
-    
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/interests`
+    );
+
     if (!response.ok) {
-      throw new Error(`Failed to fetch profile interests: ${response.status} ${response.statusText}`);
+      throw new Error(
+        `Failed to fetch profile interests: ${response.status} ${response.statusText}`
+      );
     }
 
     return await response.json();
   } catch (error) {
-    console.error('Error fetching profile interests:', error);
+    console.error("Error fetching profile interests:", error);
     throw error;
   }
 }
@@ -295,23 +321,27 @@ export interface FeedbackResponse {
   updated_at: string;
 }
 
-export async function submitFeedback(feedbackData: FeedbackCreate): Promise<FeedbackResponse> {
+export async function submitFeedback(
+  feedbackData: FeedbackCreate
+): Promise<FeedbackResponse> {
   try {
     const response = await fetch(`${API_BASE_URL}/feedback`, {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Content-Type': 'application/json',
+        "Content-Type": "application/json",
       },
       body: JSON.stringify(feedbackData),
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to submit feedback: ${response.status} ${response.statusText}`);
+      throw new Error(
+        `Failed to submit feedback: ${response.status} ${response.statusText}`
+      );
     }
 
     return await response.json();
   } catch (error) {
-    console.error('Error submitting feedback:', error);
+    console.error("Error submitting feedback:", error);
     throw error;
   }
 }
