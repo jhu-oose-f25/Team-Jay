@@ -783,7 +783,6 @@ def search_events_combined(
     radius: Optional[int] = Query(None, description="Search radius in meters", ge=1, le=50000),
     start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
-    category: Optional[str] = Query(None, description="Filter by category name"),
     sort: Optional[Literal["relevance", "distance", "time"]] = Query(
         None, description="Sort order: relevance (text score), distance (closest first), time (soonest first)"
     ),
@@ -791,12 +790,11 @@ def search_events_combined(
     offset: int = Query(0, ge=0, description="Offset for pagination"),
 ):
     """
-    [C3] Combined search with text, location, category, and date filters.
+    [C3] Combined search with text, location, and date filters.
     
     Accepts any combination of filters:
     - Text search (q): Searches title/description with trigram similarity
     - Location (lat/lon/radius): Events within radius of point
-    - Category: Filter by event category
     - Date range (start/end): Events overlapping the time window
     
     Sort behavior:
@@ -860,11 +858,6 @@ def search_events_combined(
                 # Only end: event starts before end
                 where_clauses.append("e.start_at <= :range_end")
                 params["range_end"] = end_dt
-        
-        # Category filter
-        if category:
-            where_clauses.append("c.name = :category")
-            params["category"] = category
         
         # Geo filter
         distance_expr = "NULL"
@@ -947,8 +940,6 @@ def search_events_combined(
         filters_applied = {}
         if use_text:
             filters_applied["q"] = q_text
-        if category:
-            filters_applied["category"] = category
         if use_geo:
             filters_applied["location"] = {"lat": lat, "lon": lon, "radius_m": radius}
         if start or end:
