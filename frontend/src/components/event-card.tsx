@@ -6,10 +6,18 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { Bookmark, Info, MapPin, Clock } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Bookmark, Info, MapPin, Clock, Navigation } from 'lucide-react';
 import { EventItem } from '@/types/event';
 import { FeedbackWidget } from './feedback-widget';
 import { useProfile } from '@/contexts/profile-context';
+import dynamic from 'next/dynamic';
+
+// Dynamically import EventsMap to avoid SSR issues
+const EventsMap = dynamic(() => import('./events-map').then(mod => ({ default: mod.EventsMap })), {
+  ssr: false,
+  loading: () => <div className="h-[300px] bg-gray-100 animate-pulse rounded-lg" />
+});
 
 interface EventCardProps {
   event: EventItem;
@@ -46,7 +54,11 @@ const categoryColors: Record<string, string> = {
 
 export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
   const [isBookmarked, setIsBookmarked] = useState(false);
+  const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
+  
+  // Check if event has location data
+  const hasLocation = event.venue?.lat && event.venue?.lon;
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -162,10 +174,109 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                 </span>
               </>
             )}
-            {event.distanceMiles && (
+            {event.distanceMiles && hasLocation && (
               <>
                 <span className="mx-2">·</span>
-                <span>{formatDistance(event.distanceMiles)}</span>
+                <Dialog open={showMapDialog} onOpenChange={setShowMapDialog}>
+                  <DialogTrigger asChild>
+                    <button
+                      className="flex items-center gap-1 hover:text-[var(--brand)] hover:underline cursor-pointer transition-colors"
+                      aria-label="View location on map"
+                    >
+                      <Navigation className="w-3 h-3" />
+                      <span>{formatDistance(event.distanceMiles)}</span>
+                    </button>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-3xl max-h-[90vh]">
+                    <DialogHeader>
+                      <DialogTitle>{event.title}</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                      {/* Address Information */}
+                      <div className="bg-gray-50 p-4 rounded-lg">
+                        <h4 className="font-semibold text-sm text-gray-700 mb-2">Location</h4>
+                        <div className="space-y-1 text-sm">
+                          {event.venue?.name && (
+                            <p className="font-medium">{event.venue.name}</p>
+                          )}
+                          {event.venue?.addressLine1 && (
+                            <p className="text-gray-600">{event.venue.addressLine1}</p>
+                          )}
+                          {(event.venue?.city || event.venue?.state || event.venue?.postalCode) && (
+                            <p className="text-gray-600">
+                              {[event.venue?.city, event.venue?.state, event.venue?.postalCode]
+                                .filter(Boolean)
+                                .join(', ')}
+                            </p>
+                          )}
+                          {event.distanceMiles && (
+                            <p className="text-[var(--brand)] font-medium mt-2">
+                              <Navigation className="w-3 h-3 inline mr-1" />
+                              {formatDistance(event.distanceMiles)} away
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      
+                      {/* Map */}
+                      <div className="h-[400px] rounded-lg overflow-hidden border">
+                        <EventsMap
+                          items={[{
+                            id: event.id,
+                            lat: event.venue!.lat!,
+                            lon: event.venue!.lon!,
+                            title: event.title,
+                            venue_name: event.venue?.name,
+                            start_time: event.startAt
+                          }]}
+                          center={[event.venue!.lat!, event.venue!.lon!]}
+                          zoom={15}
+                          height={400}
+                        />
+                      </div>
+                      
+                      {/* Action Buttons */}
+                      <div className="flex gap-2">
+                        <Button
+                          className="flex-1"
+                          onClick={() => {
+                            const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${event.venue!.lat},${event.venue!.lon}`;
+                            window.open(googleMapsUrl, '_blank');
+                          }}
+                        >
+                          <Navigation className="w-4 h-4 mr-2" />
+                          Get Directions
+                        </Button>
+                        <Button
+                          variant="outline"
+                          onClick={() => {
+                            const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${event.venue!.lat},${event.venue!.lon}`;
+                            window.open(googleMapsUrl, '_blank');
+                          }}
+                        >
+                          <MapPin className="w-4 h-4 mr-2" />
+                          View in Google Maps
+                        </Button>
+                      </div>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              </>
+            )}
+            {event.distanceMiles && !hasLocation && (
+              <>
+                <span className="mx-2">·</span>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="flex items-center gap-1 text-gray-400">
+                      <Navigation className="w-3 h-3" />
+                      <span>{formatDistance(event.distanceMiles)}</span>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <p>Location details not available</p>
+                  </TooltipContent>
+                </Tooltip>
               </>
             )}
           </div>
