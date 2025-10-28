@@ -1,19 +1,20 @@
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Literal
-from fastapi import FastAPI, Query, HTTPException, Header
+from fastapi import FastAPI, Query, HTTPException, Header, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
 import logging
+import time
 
 # Configure logging
 logger = logging.getLogger(__name__)
 
 # Use try/except to support both import styles (for compatibility)
 try:
-    from backend.db import run_sql, engine
+    from backend.db import run_sql, engine, sync_event_geom
     from backend.bandit import (
         INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
         ensure_bandit_state, load_linucb_state,
@@ -25,7 +26,7 @@ try:
     from backend.dedupe import get_event_aliases, get_canonical_event
     from backend.integrity_checks import run_all_checks
 except ModuleNotFoundError:
-    from db import run_sql, engine
+    from db import run_sql, engine, sync_event_geom
     from bandit import (
         INTEREST_ORDER, build_features_v2,          
         classic_score, linucb_score,
@@ -50,6 +51,39 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+# ========================================
+# C5: PERFORMANCE MONITORING MIDDLEWARE
+# ========================================
+
+@app.middleware("http")
+async def timing_middleware(request: Request, call_next):
+    """
+    [C5] Performance monitoring middleware.
+    
+    Logs request timing for all /events and /admin endpoints.
+    Helps track p50/p95 latencies for performance validation.
+    """
+    start_time = time.time()
+    response = await call_next(request)
+    duration_ms = (time.time() - start_time) * 1000
+    
+    # Log performance for key endpoints
+    if request.url.path.startswith(("/events", "/admin")):
+        log_data = {
+            "path": request.url.path,
+            "method": request.method,
+            "status": response.status_code,
+            "duration_ms": round(duration_ms, 2),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        logger.info(f"PERF: {json.dumps(log_data)}")
+    
+    # Add performance header to response
+    response.headers["X-Response-Time-Ms"] = str(round(duration_ms, 2))
+    
+    return response
+
 def _as_aware_utc(dt: datetime) -> datetime:
     """Return a timezone-aware UTC datetime for safe arithmetic."""
     if dt.tzinfo is None:
@@ -61,6 +95,7 @@ class EventOut(BaseModel):
     # Keep id as string to avoid UUID/int validation issues
     id: str
     title: str
+    description: Optional[str] = None
     start_at: datetime
     end_at: Optional[datetime] = None
     url: Optional[str] = None
@@ -73,6 +108,12 @@ class EventOut(BaseModel):
     distance_mi: Optional[float] = None
     score: float = 0.0
     explanations: Optional[List[str]] = None
+    # Additional fields for address/map features
+    street: Optional[str] = None
+    postal_code: Optional[str] = None
+    formatted_address: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
 
 
 class EventsResponse(BaseModel):
@@ -222,7 +263,22 @@ class UserInterestsResponse(BaseModel):
 
 @app.get("/healthz")
 def health_check():
-    return {"ok": True}
+    """Health check endpoint with database connectivity test."""
+    try:
+        import time
+        start = time.time()
+        result = run_sql(text("SELECT 1 as test"))
+        duration_ms = (time.time() - start) * 1000
+        return {
+            "ok": True,
+            "db": result.scalar_one(),
+            "db_latency_ms": round(duration_ms, 2)
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": str(e)
+        }
 
 
 @app.get("/admin/ingest/runs")
@@ -285,6 +341,70 @@ def get_ingest_runs(
     except Exception as e:
         logger.error(f"Error fetching ingest runs: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to fetch ingest runs")
+
+
+@app.get("/admin/ingest/status", tags=["Admin", "Ingest"])
+def get_ingest_status():
+    """
+    [C4] Get aggregated ingestion statistics per source.
+    
+    Returns summary metrics including:
+    - Success and error run counts
+    - Total items inserted/updated/failed
+    - Last run timestamp
+    
+    Optimized to complete in < 200ms.
+    """
+    try:
+        start_time_perf = datetime.now(timezone.utc)
+        
+        with engine.begin() as conn:
+            sql = text("""
+                set search_path=app,public;
+                SELECT 
+                    source,
+                    COUNT(*) FILTER (WHERE status = 'completed') AS success_runs,
+                    COUNT(*) FILTER (WHERE status = 'failed') AS error_runs,
+                    COUNT(*) FILTER (WHERE status = 'running') AS running_runs,
+                    MAX(end_time) AS last_run,
+                    COALESCE(SUM(rows_inserted), 0) AS total_inserted,
+                    COALESCE(SUM(rows_updated), 0) AS total_updated,
+                    COALESCE(SUM(rows_failed), 0) AS total_failed
+                FROM ingest_jobs
+                GROUP BY source
+                ORDER BY source
+            """)
+            
+            result = conn.execute(sql)
+            rows = result.fetchall()
+            
+            items = [
+                {
+                    "source": row.source,
+                    "success_runs": row.success_runs or 0,
+                    "error_runs": row.error_runs or 0,
+                    "running_runs": row.running_runs or 0,
+                    "last_run": row.last_run.isoformat() if row.last_run else None,
+                    "total_inserted": row.total_inserted or 0,
+                    "total_updated": row.total_updated or 0,
+                    "total_failed": row.total_failed or 0,
+                }
+                for row in rows
+            ]
+            
+            duration_ms = (datetime.now(timezone.utc) - start_time_perf).total_seconds() * 1000
+            
+            logger.info(f"Ingest status query completed in {duration_ms:.2f}ms")
+            
+            return {
+                "items": items,
+                "count": len(items),
+                "latency_ms": round(duration_ms, 2),
+            }
+            
+    except Exception as e:
+        logger.error(f"Error fetching ingest status: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch ingest status: {str(e)}")
 
 
 @app.get("/events-mock", response_model=EventsResponse)
@@ -570,6 +690,401 @@ def list_events(
             page_size=page_size,
             total_pages=total_pages,
         )
+
+
+# ========================================
+# C1/C3: COMBINED SEARCH (KEYWORD + LOCATION + DATE)
+# ========================================
+
+class CombinedSearchEventOut(BaseModel):
+    """Combined search result with all optional fields"""
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    venue_name: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    formatted_address: Optional[str] = None
+    category: Optional[str] = None
+    provider: Optional[str] = None
+    score: Optional[float] = Field(None, description="Text similarity score (0-1)")
+    distance_m: Optional[float] = Field(None, description="Distance from query point in meters")
+
+
+class CombinedSearchResponse(BaseModel):
+    """Combined search results with pagination and performance metrics"""
+    items: List[CombinedSearchEventOut]
+    count: int
+    filters: Dict[str, Any] = Field(default_factory=dict, description="Applied filters")
+    sort: str = Field(description="Sort order applied")
+    latency_ms: Optional[float] = None
+
+
+# Legacy models for backward compatibility
+class SearchEventOut(BaseModel):
+    """Search result item with similarity score"""
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    venue: Optional[str] = None
+    score: float
+
+
+class SearchEventsResponse(BaseModel):
+    """Search results with pagination and performance metrics"""
+    items: List[SearchEventOut]
+    count: int
+    query: str
+    latency_ms: Optional[float] = None
+
+
+# ========================================
+# C2: LOCATION-BASED SEARCH (RADIUS)
+# ========================================
+
+class NearbyEventOut(BaseModel):
+    """Event result with distance from query point"""
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    venue_name: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    distance_m: float = Field(..., description="Distance from query point in meters")
+    category: Optional[str] = None
+    provider: Optional[str] = None
+
+
+class NearbyEventsResponse(BaseModel):
+    """Response for nearby events search"""
+    items: List[NearbyEventOut]
+    count: int
+    query_lat: float
+    query_lon: float
+    radius_m: int
+    latency_ms: Optional[float] = None
+
+
+@app.get("/events/search", response_model=CombinedSearchResponse, tags=["Events", "Search"])
+def search_events_combined(
+    q: Optional[str] = Query(None, description="Search query string (min 2 chars)"),
+    lat: Optional[float] = Query(None, description="Latitude for location-based search", ge=-90, le=90),
+    lon: Optional[float] = Query(None, description="Longitude for location-based search", ge=-180, le=180),
+    radius: Optional[int] = Query(None, description="Search radius in meters", ge=1, le=50000),
+    start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
+    end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
+    category: Optional[str] = Query(None, description="Filter by category name"),
+    sort: Optional[Literal["relevance", "distance", "time"]] = Query(
+        None, description="Sort order: relevance (text score), distance (closest first), time (soonest first)"
+    ),
+    limit: int = Query(20, ge=1, le=100, description="Maximum results to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    [C3] Combined search with text, location, category, and date filters.
+    
+    Accepts any combination of filters:
+    - Text search (q): Searches title/description with trigram similarity
+    - Location (lat/lon/radius): Events within radius of point
+    - Category: Filter by event category
+    - Date range (start/end): Events overlapping the time window
+    
+    Sort behavior:
+    - 'relevance': Sort by text similarity (requires q)
+    - 'distance': Sort by proximity (requires lat/lon)
+    - 'time': Sort by start_time (default)
+    - Auto-selected if not specified based on active filters
+    """
+    try:
+        start_time = datetime.now(timezone.utc)
+        
+        # Normalize text query
+        q_text = (q or "").strip()
+        use_text = len(q_text) >= 2
+        
+        # Determine if geo filter is active
+        use_geo = lat is not None and lon is not None and radius is not None
+        
+        # Auto-select sort if not specified
+        if sort is None:
+            if use_text:
+                sort = "relevance"
+            elif use_geo:
+                sort = "distance"
+            else:
+                sort = "time"
+        
+        # Fallback if sort doesn't match available data
+        if sort == "distance" and not use_geo:
+            sort = "time"
+        if sort == "relevance" and not use_text:
+            sort = "time"
+        
+        # Build WHERE clauses
+        where_clauses = ["e.start_at > :now"]  # Future events only
+        params: Dict[str, Any] = {"now": datetime.now(timezone.utc)}
+        
+        # Text filter
+        score_expr = "NULL"
+        if use_text:
+            where_clauses.append("(e.title ILIKE :q_pattern OR e.description ILIKE :q_pattern)")
+            params["q_text"] = q_text
+            params["q_pattern"] = f"%{q_text}%"
+            score_expr = "GREATEST(similarity(e.title, :q_text), similarity(e.description, :q_text))"
+        
+        # Date range filter (overlaps logic)
+        if start or end:
+            start_dt = datetime.fromisoformat(start.replace('Z', '+00:00')) if start else None
+            end_dt = datetime.fromisoformat(end.replace('Z', '+00:00')) if end else None
+            
+            if start_dt and end_dt:
+                # Both bounds: event overlaps [start, end]
+                where_clauses.append("(e.end_at >= :range_start AND e.start_at <= :range_end)")
+                params["range_start"] = start_dt
+                params["range_end"] = end_dt
+            elif start_dt:
+                # Only start: event ends after start
+                where_clauses.append("e.end_at >= :range_start")
+                params["range_start"] = start_dt
+            elif end_dt:
+                # Only end: event starts before end
+                where_clauses.append("e.start_at <= :range_end")
+                params["range_end"] = end_dt
+        
+        # Category filter
+        if category:
+            where_clauses.append("c.name = :category")
+            params["category"] = category
+        
+        # Geo filter
+        distance_expr = "NULL"
+        if use_geo:
+            where_clauses.append(
+                "e.geom IS NOT NULL AND ST_DWithin(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), :radius)"
+            )
+            params["lat"] = lat
+            params["lon"] = lon
+            params["radius"] = radius
+            distance_expr = "ST_Distance(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326))"
+        
+        # Build ORDER BY
+        order_parts = []
+        if sort == "distance" and use_geo:
+            order_parts.append("distance_m ASC")
+        elif sort == "relevance" and use_text:
+            order_parts.append("score DESC")
+        order_parts.append("e.start_at ASC")  # Always have a tie-breaker
+        
+        # Build final SQL
+        sql = text(f"""
+            set search_path=app,public;
+            SELECT 
+                e.id,
+                e.title,
+                e.description,
+                e.start_at AS start_time,
+                e.end_at AS end_time,
+                e.venue_name,
+                e.city,
+                e.state,
+                e.lat,
+                e.lon,
+                e.street,
+                e.postal_code,
+                (COALESCE(e.street, '') || ' ' || COALESCE(e.city, '') || ', ' || 
+                 COALESCE(e.state, '') || ' ' || COALESCE(e.postal_code, '')) AS formatted_address,
+                c.name AS category,
+                e.provider,
+                {score_expr} AS score,
+                {distance_expr} AS distance_m
+            FROM events e
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE {' AND '.join(where_clauses)}
+            ORDER BY {', '.join(order_parts)}
+            LIMIT :limit OFFSET :offset
+        """)
+        
+        params["limit"] = limit
+        params["offset"] = offset
+        
+        rows = run_sql(sql, params).mappings().all()
+        
+        # Build response
+        items = [
+            CombinedSearchEventOut(
+                id=str(r["id"]),
+                title=r["title"],
+                description=r.get("description"),
+                start_time=r["start_time"],
+                end_time=r.get("end_time"),
+                venue_name=r.get("venue_name"),
+                city=r.get("city"),
+                state=r.get("state"),
+                lat=float(r["lat"]) if r["lat"] is not None else None,
+                lon=float(r["lon"]) if r["lon"] is not None else None,
+                formatted_address=r.get("formatted_address", "").strip() or None,
+                category=r.get("category"),
+                provider=r.get("provider"),
+                score=float(r["score"]) if r["score"] is not None else None,
+                distance_m=float(r["distance_m"]) if r["distance_m"] is not None else None,
+            )
+            for r in rows
+        ]
+        
+        duration_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
+        
+        # Build filters summary
+        filters_applied = {}
+        if use_text:
+            filters_applied["q"] = q_text
+        if category:
+            filters_applied["category"] = category
+        if use_geo:
+            filters_applied["location"] = {"lat": lat, "lon": lon, "radius_m": radius}
+        if start or end:
+            filters_applied["date_range"] = {"start": start, "end": end}
+        
+        logger.info(
+            f"Combined search returned {len(items)} results in {duration_ms:.2f}ms "
+            f"(filters: {list(filters_applied.keys())}, sort: {sort})"
+        )
+        
+        return CombinedSearchResponse(
+            items=items,
+            count=len(items),
+            filters=filters_applied,
+            sort=sort,
+            latency_ms=round(duration_ms, 2),
+        )
+        
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid parameter: {str(e)}")
+    except Exception as e:
+        logger.error(f"Combined search error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+
+
+@app.get("/events/near", response_model=NearbyEventsResponse, tags=["Events", "Location"])
+def search_nearby_events(
+    lat: float = Query(..., description="Latitude of search center point", ge=-90, le=90),
+    lon: float = Query(..., description="Longitude of search center point", ge=-180, le=180),
+    radius: int = Query(5000, description="Search radius in meters", ge=1, le=50000),
+    limit: int = Query(50, ge=1, le=200, description="Maximum results to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    [C2] Find events within a radius of a lat/lon point using PostGIS.
+    
+    Returns events within the specified radius, ordered by distance (closest first).
+    Requires PostGIS extension and geom column to be populated.
+    
+    Args:
+        lat: Latitude of search center (-90 to 90)
+        lon: Longitude of search center (-180 to 180)
+        radius: Search radius in meters (default: 5000m = 5km)
+        limit: Maximum number of results (1-200, default: 50)
+        offset: Pagination offset (default: 0)
+    
+    Returns:
+        NearbyEventsResponse with events sorted by distance
+    """
+    try:
+        # Log query start for performance tracking
+        start_time = datetime.now(timezone.utc)
+        
+        # PostGIS query: ST_DWithin for radius filter, ST_Distance for ordering
+        # Using SRID 4326 (WGS84) for lat/lon coordinates
+        sql = text("""
+            set search_path=app,public;
+            SELECT 
+                e.id, 
+                e.title, 
+                e.description,
+                e.start_at AS start_time,
+                e.end_at AS end_time,
+                e.venue_name,
+                e.city,
+                e.state,
+                e.lat,
+                e.lon,
+                c.name AS category,
+                e.provider,
+                ST_Distance(
+                    e.geom, 
+                    ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)
+                ) AS distance_m
+            FROM events e
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE e.geom IS NOT NULL
+              AND ST_DWithin(
+                  e.geom, 
+                  ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), 
+                  :radius
+              )
+              AND e.start_at > :now
+            ORDER BY distance_m ASC, e.start_at ASC
+            LIMIT :limit OFFSET :offset
+        """)
+        
+        rows = run_sql(
+            sql, 
+            {
+                "lat": lat, 
+                "lon": lon, 
+                "radius": radius, 
+                "limit": limit, 
+                "offset": offset,
+                "now": datetime.now(timezone.utc)
+            }
+        ).mappings().all()
+        
+        # Build response
+        items = [
+            NearbyEventOut(
+                id=str(r["id"]),
+                title=r["title"],
+                description=r.get("description"),
+                start_time=r["start_time"],
+                end_time=r.get("end_time"),
+                venue_name=r.get("venue_name"),
+                city=r.get("city"),
+                state=r.get("state"),
+                lat=float(r["lat"]) if r["lat"] is not None else None,
+                lon=float(r["lon"]) if r["lon"] is not None else None,
+                distance_m=float(r["distance_m"]),
+                category=r.get("category"),
+                provider=r.get("provider"),
+            )
+            for r in rows
+        ]
+        
+        duration_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
+        logger.info(
+            f"Nearby search at ({lat}, {lon}) radius={radius}m returned {len(items)} results in {duration_ms:.2f}ms"
+        )
+        
+        return NearbyEventsResponse(
+            items=items,
+            count=len(items),
+            query_lat=lat,
+            query_lon=lon,
+            radius_m=radius,
+            latency_ms=round(duration_ms, 2),
+        )
+        
+    except Exception as e:
+        logger.error(f"Nearby search error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Nearby search failed: {str(e)}")
 
 
 # ========================================
@@ -1242,6 +1757,67 @@ def run_integrity_checks():
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to run integrity checks: {str(e)}")
+
+
+@app.post("/admin/sync-geom", tags=["Admin"])
+def sync_geom_endpoint():
+    """
+    [C2] Sync the geom column for all events with lat/lon but missing geom.
+    
+    This is useful for:
+    - Backfilling after running the PostGIS migration
+    - Fixing any events where geom got out of sync
+    
+    Returns:
+        Number of events updated
+    """
+    try:
+        updated_count = sync_event_geom()
+        logger.info(f"Synced geom column for {updated_count} events")
+        return {
+            "success": True,
+            "updated_count": updated_count,
+            "message": f"Successfully synced geom for {updated_count} events"
+        }
+    except Exception as e:
+        logger.error(f"Failed to sync geom: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to sync geom: {str(e)}")
+
+
+@app.get("/dev/explain", tags=["Development"])
+def explain_query(sql: str = Query(..., description="SELECT query to explain (read-only)")):
+    """
+    [C5] Development helper: EXPLAIN ANALYZE a SELECT query.
+    
+    Returns the query execution plan with timing and buffer statistics.
+    Only accepts SELECT queries for safety.
+    
+    **WARNING**: This endpoint should be disabled in production or protected with auth.
+    """
+    try:
+        # Safety check: only allow SELECT queries
+        sql_lower = sql.strip().lower()
+        if not sql_lower.startswith("select"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only SELECT queries are allowed. This is a read-only analysis tool."
+            )
+        
+        # Run EXPLAIN ANALYZE
+        explain_sql = text(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}")
+        result = run_sql(explain_sql)
+        plan = result.fetchone()[0]
+        
+        return {
+            "query": sql,
+            "plan": plan[0] if isinstance(plan, list) else plan,
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"EXPLAIN query failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to explain query: {str(e)}")
 
 
 # Run with uvicorn if executed directly
