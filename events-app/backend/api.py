@@ -1,0 +1,1818 @@
+from datetime import datetime, timezone
+from typing import Optional, List, Dict, Any, Literal
+from fastapi import FastAPI, Query, HTTPException, Header, Request
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import text
+from fastapi.middleware.cors import CORSMiddleware
+from uuid import UUID, uuid4
+import json
+import logging
+import time
+
+# Configure logging
+logger = logging.getLogger(__name__)
+
+# Use try/except to support both import styles (for compatibility)
+try:
+    from backend.db import run_sql, engine, sync_event_geom
+    from backend.bandit import (
+        INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
+        ensure_bandit_state, load_linucb_state,
+        build_features_v2, classic_score, linucb_score, build_explanations,
+        fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
+        build_explanations_rich, 
+    )
+
+    from backend.dedupe import get_event_aliases, get_canonical_event
+    from backend.integrity_checks import run_all_checks
+except ModuleNotFoundError:
+    from db import run_sql, engine, sync_event_geom
+    from bandit import (
+        INTEREST_ORDER, build_features_v2,          
+        classic_score, linucb_score,
+        fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
+        build_explanations_rich,    
+        feature_dim, load_profile_vector, load_event_interest_matrix,
+    )
+    from dedupe import get_event_aliases, get_canonical_event
+    from integrity_checks import run_all_checks
+
+
+app = FastAPI(
+    title="Baltimore Events API",
+    description="API for event discovery and user preference management",
+    version="2.0.0",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ========================================
+# C5: PERFORMANCE MONITORING MIDDLEWARE
+# ========================================
+
+@app.middleware("http")
+async def timing_middleware(request: Request, call_next):
+    """
+    [C5] Performance monitoring middleware.
+    
+    Logs request timing for all /events and /admin endpoints.
+    Helps track p50/p95 latencies for performance validation.
+    """
+    start_time = time.time()
+    response = await call_next(request)
+    duration_ms = (time.time() - start_time) * 1000
+    
+    # Log performance for key endpoints
+    if request.url.path.startswith(("/events", "/admin")):
+        log_data = {
+            "path": request.url.path,
+            "method": request.method,
+            "status": response.status_code,
+            "duration_ms": round(duration_ms, 2),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        logger.info(f"PERF: {json.dumps(log_data)}")
+    
+    # Add performance header to response
+    response.headers["X-Response-Time-Ms"] = str(round(duration_ms, 2))
+    
+    return response
+
+def _as_aware_utc(dt: datetime) -> datetime:
+    """Return a timezone-aware UTC datetime for safe arithmetic."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+class EventOut(BaseModel):
+    # Keep id as string to avoid UUID/int validation issues
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_at: datetime
+    end_at: Optional[datetime] = None
+    url: Optional[str] = None
+    category: Optional[str] = None
+    venue_name: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    provider: Optional[str] = None
+    organizer_name: Optional[str] = None
+    distance_mi: Optional[float] = None
+    score: float = 0.0
+    explanations: Optional[List[str]] = None
+    # Additional fields for address/map features
+    street: Optional[str] = None
+    postal_code: Optional[str] = None
+    formatted_address: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+
+
+class EventsResponse(BaseModel):
+    items: List[EventOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+# === Profiles & Interests Models ===
+class ProfileCreate(BaseModel):
+    """Request body for creating a new profile"""
+    user_id: Optional[UUID] = Field(None, description="Optional user ID to associate with profile")
+    username: Optional[str] = Field(None, max_length=50)
+    email: Optional[str] = Field(None, max_length=100)
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [{"username": "john_doe", "email": "john@example.com"}]
+        }
+    }
+
+
+class ProfileResponse(BaseModel):
+    """Response for profile creation"""
+    id: UUID
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [{"id": "123e4567-e89b-12d3-a456-426614174000"}]
+        }
+    }
+
+
+class InterestOut(BaseModel):
+    """Interest catalog item"""
+    id: UUID
+    slug: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    color: Optional[str] = None
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "123e4567-e89b-12d3-a456-426614174001",
+                    "slug": "music",
+                    "name": "Music",
+                    "description": "Live music, concerts, and performances",
+                    "icon": "music",
+                    "color": "#FF6B6B",
+                }
+            ]
+        }
+    }
+
+
+class InterestPreferenceItem(BaseModel):
+    """Single interest preference item for PUT request"""
+    slug: Optional[str] = Field(None, description="Interest slug (e.g., 'music', 'tech')")
+    id: Optional[UUID] = Field(None, description="Interest ID (alternative to slug)")
+    weight: float = Field(..., ge=0.0, le=1.0, description="Preference weight between 0 and 1")
+
+    @field_validator("weight")
+    @classmethod
+    def clamp_weight(cls, v):
+        """Ensure weight is clamped between 0 and 1"""
+        return max(0.0, min(1.0, v))
+
+    model_config = {
+        "json_schema_extra": {"examples": [{"slug": "music", "weight": 0.8}]}
+    }
+
+
+class InterestPreferencesUpdate(BaseModel):
+    """Request body for updating user interest preferences"""
+    items: List[InterestPreferenceItem] = Field(..., description="List of interest preferences")
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "items": [
+                        {"slug": "music", "weight": 0.9},
+                        {"slug": "tech", "weight": 0.7},
+                        {"slug": "arts", "weight": 0.5},
+                    ]
+                }
+            ]
+        }
+    }
+
+
+class UserInterestOut(BaseModel):
+    """User's interest preference with full details"""
+    id: UUID
+    slug: str
+    name: str
+    weight: float
+
+    model_config = {
+        "json_schema_extra": [
+            {
+                "examples": [
+                    {
+                        "id": "123e4567-e89b-12d3-a456-426614174001",
+                        "slug": "music",
+                        "name": "Music",
+                        "weight": 0.9,
+                    }
+                ]
+            }
+        ]
+    }
+
+
+class UserInterestsResponse(BaseModel):
+    """Response containing user's interest preferences"""
+    interests: List[UserInterestOut]
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "interests": [
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174001",
+                            "slug": "music",
+                            "name": "Music",
+                            "weight": 0.9,
+                        },
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174002",
+                            "slug": "tech",
+                            "name": "Tech",
+                            "weight": 0.7,
+                        },
+                    ]
+                }
+            ]
+        }
+    }
+
+
+@app.get("/healthz")
+def health_check():
+    """Health check endpoint with database connectivity test."""
+    try:
+        import time
+        start = time.time()
+        result = run_sql(text("SELECT 1 as test"))
+        duration_ms = (time.time() - start) * 1000
+        return {
+            "ok": True,
+            "db": result.scalar_one(),
+            "db_latency_ms": round(duration_ms, 2)
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": str(e)
+        }
+
+
+@app.get("/admin/ingest/runs")
+def get_ingest_runs(
+    source: Optional[str] = Query(None, description="Filter by source"),
+    limit: int = Query(50, description="Number of runs to return"),
+    status: Optional[str] = Query(None, description="Filter by status (running, completed, failed)")
+):
+    """Get ingestion job runs summary."""
+    try:
+        with engine.begin() as conn:
+            # Build query
+            query = "SELECT * FROM ingest_jobs WHERE 1=1"
+            params = {}
+            
+            if source:
+                query += " AND source = :source"
+                params['source'] = source
+            
+            if status:
+                query += " AND status = :status"
+                params['status'] = status
+            
+            query += " ORDER BY start_time DESC LIMIT :limit"
+            params['limit'] = limit
+            
+            result = conn.execute(text(query), params)
+            runs = result.fetchall()
+            
+            # Convert to list of dictionaries
+            runs_data = []
+            for run in runs:
+                runs_data.append({
+                    'job_id': run.job_id,
+                    'source': run.source,
+                    'start_time': run.start_time.isoformat(),
+                    'end_time': run.end_time.isoformat() if run.end_time else None,
+                    'status': run.status,
+                    'rows_inserted': run.rows_inserted,
+                    'rows_updated': run.rows_updated,
+                    'rows_failed': run.rows_failed,
+                    'errors': run.errors,
+                    'params': run.params,
+                    'duration_seconds': (
+                        (run.end_time - run.start_time).total_seconds() 
+                        if run.end_time else None
+                    )
+                })
+            
+            return {
+                'runs': runs_data,
+                'total': len(runs_data),
+                'filters': {
+                    'source': source,
+                    'status': status,
+                    'limit': limit
+                }
+            }
+            
+    except Exception as e:
+        logger.error(f"Error fetching ingest runs: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch ingest runs")
+
+
+@app.get("/admin/ingest/status", tags=["Admin", "Ingest"])
+def get_ingest_status():
+    """
+    [C4] Get aggregated ingestion statistics per source.
+    
+    Returns summary metrics including:
+    - Success and error run counts
+    - Total items inserted/updated/failed
+    - Last run timestamp
+    
+    Optimized to complete in < 200ms.
+    """
+    try:
+        start_time_perf = datetime.now(timezone.utc)
+        
+        with engine.begin() as conn:
+            sql = text("""
+                set search_path=app,public;
+                SELECT 
+                    source,
+                    COUNT(*) FILTER (WHERE status = 'completed') AS success_runs,
+                    COUNT(*) FILTER (WHERE status = 'failed') AS error_runs,
+                    COUNT(*) FILTER (WHERE status = 'running') AS running_runs,
+                    MAX(end_time) AS last_run,
+                    COALESCE(SUM(rows_inserted), 0) AS total_inserted,
+                    COALESCE(SUM(rows_updated), 0) AS total_updated,
+                    COALESCE(SUM(rows_failed), 0) AS total_failed
+                FROM ingest_jobs
+                GROUP BY source
+                ORDER BY source
+            """)
+            
+            result = conn.execute(sql)
+            rows = result.fetchall()
+            
+            items = [
+                {
+                    "source": row.source,
+                    "success_runs": row.success_runs or 0,
+                    "error_runs": row.error_runs or 0,
+                    "running_runs": row.running_runs or 0,
+                    "last_run": row.last_run.isoformat() if row.last_run else None,
+                    "total_inserted": row.total_inserted or 0,
+                    "total_updated": row.total_updated or 0,
+                    "total_failed": row.total_failed or 0,
+                }
+                for row in rows
+            ]
+            
+            duration_ms = (datetime.now(timezone.utc) - start_time_perf).total_seconds() * 1000
+            
+            logger.info(f"Ingest status query completed in {duration_ms:.2f}ms")
+            
+            return {
+                "items": items,
+                "count": len(items),
+                "latency_ms": round(duration_ms, 2),
+            }
+            
+    except Exception as e:
+        logger.error(f"Error fetching ingest status: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch ingest status: {str(e)}")
+
+
+@app.get("/events-mock", response_model=EventsResponse)
+def list_events_mock(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=50),
+) -> EventsResponse:
+    """Mock events endpoint for when database is unavailable."""
+    from datetime import datetime, timedelta
+    
+    # Generate mock events
+    mock_events = []
+    for i in range(min(page_size, 10)):
+        start_date = datetime.now() + timedelta(days=i+1)
+        mock_events.append({
+            "id": f"mock-{i}",
+            "title": f"Baltimore Event {i+1}: Tech Meetup",
+            "description": "This is a sample event for testing purposes when the database is unavailable.",
+            "start_at": start_date.isoformat() + "Z",
+            "end_at": (start_date + timedelta(hours=2)).isoformat() + "Z",
+            "url": f"https://example.com/event-{i}",
+            "venue_name": f"Baltimore Venue {i+1}",
+            "address_line1": "123 Main St",
+            "city": "Baltimore",
+            "state": "MD",
+            "lat": 39.2904 + (i * 0.01),
+            "lon": -76.6122 + (i * 0.01),
+            "category": ["Technology", "Arts", "Sports", "Music", "Food"][i % 5],
+            "provider": "mock",
+            "organizer_name": f"Mock Organizer {i+1}",
+            "price": None if i % 2 == 0 else f"${10 + i * 5}",
+            "created_at": datetime.now().isoformat() + "Z",
+            "updated_at": datetime.now().isoformat() + "Z"
+        })
+    
+    return EventsResponse(
+        items=mock_events,
+        total=50,  # Mock total
+        page=page,
+        page_size=page_size,
+        total_pages=(50 + page_size - 1) // page_size
+    )
+
+@app.get("/events", response_model=EventsResponse)
+def list_events(
+    page: int = Query(1, ge=1),
+    # Cap page_size at 50 for perf (C6)
+    page_size: int = Query(12, ge=1, le=50),
+    # Existing sorting modes remain
+    rank_by: str = Query(
+        "score",
+        description="Ranking: 'score', 'date_asc', 'date_desc', 'distance', 'title_asc', 'title_desc'",
+    ),
+    lat: float = Query(39.3299013, description="User latitude for distance calculation (Johns Hopkins University)"),
+    lon: float = Query(-76.6230926, description="User longitude for distance calculation (Johns Hopkins University)"),
+    # New Person C params
+    profile_id: Optional[UUID] = Query(None, description="Profile for personalization"),
+    strategy: Optional[Literal["bandit", "classic"]] = Query(
+        None, description="Ranking strategy (defaults to bandit if profile_id provided)"
+    ),
+    explain: bool = Query(False, description="Include explanation strings"),
+):
+    """
+    - If rank_by != 'score': old behavior (DB ordered page).
+    - If rank_by == 'score': compute score using 'classic' or 'bandit' (default picks bandit when profile_id present).
+      Re-rank in memory, then paginate.
+    """
+    # Use real database data (database is working again)
+    logger.info(f"Fetching real events from database - page {page}, size {page_size}")
+    
+    now = datetime.now(timezone.utc)
+
+    with engine.connect() as conn:
+        # Total count of future events (for pagination metadata)
+        total_count = conn.execute(
+            text("set search_path=app,public; select count(*) from events where start_at > :now"),
+            {"now": now},
+        ).scalar_one()
+
+        # If not using score-based re-ranking, keep original SQL path
+        if rank_by != "score":
+            if rank_by == "date_asc":
+                order_clause = "ORDER BY e.start_at ASC"
+            elif rank_by == "date_desc":
+                order_clause = "ORDER BY e.start_at DESC"
+            elif rank_by == "title_asc":
+                order_clause = "ORDER BY e.title ASC"
+            elif rank_by == "title_desc":
+                order_clause = "ORDER BY e.title DESC"
+            elif rank_by == "distance":
+                # distance is a computed column; order by it last to keep deterministic
+                order_clause = "ORDER BY distance_mi NULLS LAST, e.start_at ASC"
+            else:
+                order_clause = "ORDER BY e.start_at ASC"
+
+            sql = f"""
+            set search_path=app,public;
+            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                   c.name AS category, e.venue_name, e.city, e.state,
+                   e.provider, e.organizer_name,
+                   CASE
+                       WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
+                           CAST(6371 * acos(
+                               cos(radians(39.3299013)) * cos(radians(e.lat)) * 
+                               cos(radians(e.lon) - radians(-76.6230926)) + 
+                               sin(radians(39.3299013)) * sin(radians(e.lat))
+                           ) * 0.621371 AS DECIMAL(10,1))
+                       WHEN e.city = 'Baltimore' THEN 0.5
+                       WHEN e.city ILIKE '%towson%' THEN 5.2
+                       WHEN e.city ILIKE '%columbia%' THEN 12.1
+                       WHEN e.city ILIKE '%annapolis%' THEN 25.8
+                       WHEN e.city ILIKE '%washington%' THEN 35.2
+                       ELSE 5.0
+                   END AS distance_mi
+            FROM events e
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE e.start_at > :now
+            {order_clause}
+            LIMIT :limit OFFSET :offset
+            """
+            rows = conn.execute(
+                text(sql),
+                {"now": now, "limit": page_size, "offset": (page - 1) * page_size},
+            ).mappings().all()
+
+            items = [
+                EventOut(
+                    id=str(r["id"]),
+                    title=r["title"],
+                    start_at=r["start_at"],
+                    end_at=r["end_at"],
+                    url=r["url"],
+                    category=r["category"] or "Other",
+                    venue_name=r["venue_name"] or "TBD",
+                    city=r["city"] or "Baltimore",
+                    state=r["state"] or "MD",
+                    provider=r["provider"],
+                    organizer_name=r["organizer_name"],
+                    distance_mi=float(r["distance_mi"]) if r["distance_mi"] is not None else None,
+                    score=0.0,
+                    explanations=None,
+                )
+                for r in rows
+            ]
+
+            total_pages = (total_count + page_size - 1) // page_size
+            return EventsResponse(
+                items=items, total=total_count, page=page, page_size=page_size, total_pages=total_pages
+            )
+
+        # rank_by == 'score' → re-rank in memory
+
+        # Strategy selection
+        effective_strategy = strategy or ("bandit" if profile_id else "classic")
+
+        # Pull a candidate pool (pre-pagination) then re-rank.
+        # Keep it simple but generous enough to find good items.
+        candidate_limit = min(500, page_size * 10)
+
+        base_sql = """
+        set search_path=app,public;
+        SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+               c.name AS category, e.venue_name, e.city, e.state,
+               e.provider, e.organizer_name,
+               CASE
+                   WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
+                       CAST(6371 * acos(
+                           cos(radians(39.3299013)) * cos(radians(e.lat)) * 
+                           cos(radians(e.lon) - radians(-76.6230926)) + 
+                           sin(radians(39.3299013)) * sin(radians(e.lat))
+                       ) * 0.621371 AS DECIMAL(10,1))
+                   WHEN e.city = 'Baltimore' THEN 0.5
+                   WHEN e.city ILIKE '%towson%' THEN 5.2
+                   WHEN e.city ILIKE '%columbia%' THEN 12.1
+                   WHEN e.city ILIKE '%annapolis%' THEN 25.8
+                   WHEN e.city ILIKE '%washington%' THEN 35.2
+                   ELSE 5.0
+               END AS distance_mi
+        FROM events e
+        LEFT JOIN categories c ON c.id = e.category_id
+        WHERE e.start_at > :now
+        ORDER BY e.start_at ASC
+        LIMIT :limit
+        """
+
+        rows = conn.execute(
+            text(base_sql),
+            {"now": now, "limit": candidate_limit},
+        ).mappings().all()
+
+        if not rows:
+            return EventsResponse(items=[], total=0, page=page, page_size=page_size, total_pages=0)
+
+        # Build personalization inputs
+        ev_ids: List[str] = [str(r["id"]) for r in rows]  # keep UUIDs as strings
+        ev_matrix: Dict[str, Dict[str, float]] = load_event_interest_matrix(ev_ids)
+
+        profile_vec: Dict[str, float] = {}
+        if profile_id:
+            # Ensure bandit state exists (safe no-op if already there)
+            ensure_bandit_state(profile_id)
+            profile_vec = load_profile_vector(profile_id)
+
+        # Optional bandit state
+        A_inv = None
+        theta = None
+        alpha = None
+        if effective_strategy == "bandit" and profile_id:
+            A_inv, theta, alpha = load_linucb_state(profile_id)
+        fb_interest_map: Dict[str, float] = fetch_feedback_interest_map(profile_id) if profile_id else {}
+
+        # Score and (optionally) explain
+        scored: List[EventOut] = []
+        for r in rows:
+            eid = str(r["id"])
+            evec = ev_matrix.get(eid, {})
+            recency = (_as_aware_utc(r["start_at"]) - now).total_seconds() / 3600.0  # hours until start (can be negative tiny)
+            distance = float(r["distance_mi"]) if r["distance_mi"] is not None else None
+
+            fb_component = feedback_score_for_event(evec, fb_interest_map) if profile_id else 0.0
+
+            if effective_strategy == "bandit" and A_inv is not None and theta is not None and alpha is not None:
+                # inside list_events scoring loop (when strategy == "bandit")
+                feats = build_features_v2(
+                    profile_vec, evec,
+                    start_at=r["start_at"],
+                    city=r["city"],
+                    venue_name=r["venue_name"],
+                )
+                score_val = linucb_score(A_inv, theta, alpha, feats)
+            else:
+                score_val = classic_score(
+                    profile_vec, evec, recency=recency, distance=distance, feedback_component=fb_component  # ← NEW
+                )
+
+            explanations = None
+            if explain:
+                explanations = build_explanations_rich(
+                    event_title=r["title"],
+                    event_vec=evec,
+                    profile_vec=profile_vec,
+                    start_at=r["start_at"],
+                    city=r["city"],
+                    venue_name=r["venue_name"],
+                    theta=theta,                         # can be None; function handles it
+                    fb_interest_map=fb_interest_map
+                )
+            else:
+                explanations = None
+
+
+
+            scored.append(
+                EventOut(
+                    id=eid,
+                    title=r["title"],
+                    start_at=r["start_at"],
+                    end_at=r["end_at"],
+                    url=r["url"],
+                    category=r["category"] or "Other",
+                    venue_name=r["venue_name"] or "TBD",
+                    city=r["city"] or "Baltimore",
+                    state=r["state"] or "MD",
+                    provider=r["provider"],
+                    organizer_name=r["organizer_name"],
+                    distance_mi=distance,
+                    score=float(score_val),
+                    explanations=explanations,
+                )
+            )
+
+        # Sort by score desc and paginate
+        scored.sort(key=lambda x: x.score, reverse=True)
+        start = (page - 1) * page_size
+        end = start + page_size
+        page_items = scored[start:end]
+
+        total_pages = (total_count + page_size - 1) // page_size
+        return EventsResponse(
+            items=page_items,
+            total=total_count,
+            page=page,
+            page_size=page_size,
+            total_pages=total_pages,
+        )
+
+
+# ========================================
+# C1/C3: COMBINED SEARCH (KEYWORD + LOCATION + DATE)
+# ========================================
+
+class CombinedSearchEventOut(BaseModel):
+    """Combined search result with all optional fields"""
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    venue_name: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    formatted_address: Optional[str] = None
+    category: Optional[str] = None
+    provider: Optional[str] = None
+    score: Optional[float] = Field(None, description="Text similarity score (0-1)")
+    distance_m: Optional[float] = Field(None, description="Distance from query point in meters")
+
+
+class CombinedSearchResponse(BaseModel):
+    """Combined search results with pagination and performance metrics"""
+    items: List[CombinedSearchEventOut]
+    count: int
+    filters: Dict[str, Any] = Field(default_factory=dict, description="Applied filters")
+    sort: str = Field(description="Sort order applied")
+    latency_ms: Optional[float] = None
+
+
+# Legacy models for backward compatibility
+class SearchEventOut(BaseModel):
+    """Search result item with similarity score"""
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    venue: Optional[str] = None
+    score: float
+
+
+class SearchEventsResponse(BaseModel):
+    """Search results with pagination and performance metrics"""
+    items: List[SearchEventOut]
+    count: int
+    query: str
+    latency_ms: Optional[float] = None
+
+
+# ========================================
+# C2: LOCATION-BASED SEARCH (RADIUS)
+# ========================================
+
+class NearbyEventOut(BaseModel):
+    """Event result with distance from query point"""
+    id: str
+    title: str
+    description: Optional[str] = None
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    venue_name: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    distance_m: float = Field(..., description="Distance from query point in meters")
+    category: Optional[str] = None
+    provider: Optional[str] = None
+
+
+class NearbyEventsResponse(BaseModel):
+    """Response for nearby events search"""
+    items: List[NearbyEventOut]
+    count: int
+    query_lat: float
+    query_lon: float
+    radius_m: int
+    latency_ms: Optional[float] = None
+
+
+@app.get("/events/search", response_model=CombinedSearchResponse, tags=["Events", "Search"])
+def search_events_combined(
+    q: Optional[str] = Query(None, description="Search query string (min 2 chars)"),
+    lat: Optional[float] = Query(None, description="Latitude for location-based search", ge=-90, le=90),
+    lon: Optional[float] = Query(None, description="Longitude for location-based search", ge=-180, le=180),
+    radius: Optional[int] = Query(None, description="Search radius in meters", ge=1, le=50000),
+    start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
+    end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
+    sort: Optional[Literal["relevance", "distance", "time"]] = Query(
+        None, description="Sort order: relevance (text score), distance (closest first), time (soonest first)"
+    ),
+    limit: int = Query(20, ge=1, le=100, description="Maximum results to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    [C3] Combined search with text, location, and date filters.
+    
+    Accepts any combination of filters:
+    - Text search (q): Searches title/description with trigram similarity
+    - Location (lat/lon/radius): Events within radius of point
+    - Date range (start/end): Events overlapping the time window
+    
+    Sort behavior:
+    - 'relevance': Sort by text similarity (requires q)
+    - 'distance': Sort by proximity (requires lat/lon)
+    - 'time': Sort by start_time (default)
+    - Auto-selected if not specified based on active filters
+    """
+    try:
+        start_time = datetime.now(timezone.utc)
+        
+        # Normalize text query
+        q_text = (q or "").strip()
+        use_text = len(q_text) >= 2
+        
+        # Determine if geo filter is active
+        use_geo = lat is not None and lon is not None and radius is not None
+        
+        # Auto-select sort if not specified
+        if sort is None:
+            if use_text:
+                sort = "relevance"
+            elif use_geo:
+                sort = "distance"
+            else:
+                sort = "time"
+        
+        # Fallback if sort doesn't match available data
+        if sort == "distance" and not use_geo:
+            sort = "time"
+        if sort == "relevance" and not use_text:
+            sort = "time"
+        
+        # Build WHERE clauses
+        where_clauses = ["e.start_at > :now"]  # Future events only
+        params: Dict[str, Any] = {"now": datetime.now(timezone.utc)}
+        
+        # Text filter
+        score_expr = "NULL"
+        if use_text:
+            where_clauses.append("(e.title ILIKE :q_pattern OR e.description ILIKE :q_pattern)")
+            params["q_text"] = q_text
+            params["q_pattern"] = f"%{q_text}%"
+            score_expr = "GREATEST(similarity(e.title, :q_text), similarity(e.description, :q_text))"
+        
+        # Date range filter (overlaps logic)
+        if start or end:
+            start_dt = datetime.fromisoformat(start.replace('Z', '+00:00')) if start else None
+            end_dt = datetime.fromisoformat(end.replace('Z', '+00:00')) if end else None
+            
+            if start_dt and end_dt:
+                # Both bounds: event overlaps [start, end]
+                where_clauses.append("(e.end_at >= :range_start AND e.start_at <= :range_end)")
+                params["range_start"] = start_dt
+                params["range_end"] = end_dt
+            elif start_dt:
+                # Only start: event ends after start
+                where_clauses.append("e.end_at >= :range_start")
+                params["range_start"] = start_dt
+            elif end_dt:
+                # Only end: event starts before end
+                where_clauses.append("e.start_at <= :range_end")
+                params["range_end"] = end_dt
+        
+        # Geo filter
+        distance_expr = "NULL"
+        if use_geo:
+            where_clauses.append(
+                "e.geom IS NOT NULL AND ST_DWithin(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), :radius)"
+            )
+            params["lat"] = lat
+            params["lon"] = lon
+            params["radius"] = radius
+            distance_expr = "ST_Distance(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326))"
+        
+        # Build ORDER BY
+        order_parts = []
+        if sort == "distance" and use_geo:
+            order_parts.append("distance_m ASC")
+        elif sort == "relevance" and use_text:
+            order_parts.append("score DESC")
+        order_parts.append("e.start_at ASC")  # Always have a tie-breaker
+        
+        # Build final SQL
+        sql = text(f"""
+            set search_path=app,public;
+            SELECT 
+                e.id,
+                e.title,
+                e.description,
+                e.start_at AS start_time,
+                e.end_at AS end_time,
+                e.venue_name,
+                e.city,
+                e.state,
+                e.lat,
+                e.lon,
+                e.street,
+                e.postal_code,
+                (COALESCE(e.street, '') || ' ' || COALESCE(e.city, '') || ', ' || 
+                 COALESCE(e.state, '') || ' ' || COALESCE(e.postal_code, '')) AS formatted_address,
+                c.name AS category,
+                e.provider,
+                {score_expr} AS score,
+                {distance_expr} AS distance_m
+            FROM events e
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE {' AND '.join(where_clauses)}
+            ORDER BY {', '.join(order_parts)}
+            LIMIT :limit OFFSET :offset
+        """)
+        
+        params["limit"] = limit
+        params["offset"] = offset
+        
+        rows = run_sql(sql, params).mappings().all()
+        
+        # Build response
+        items = [
+            CombinedSearchEventOut(
+                id=str(r["id"]),
+                title=r["title"],
+                description=r.get("description"),
+                start_time=r["start_time"],
+                end_time=r.get("end_time"),
+                venue_name=r.get("venue_name"),
+                city=r.get("city"),
+                state=r.get("state"),
+                lat=float(r["lat"]) if r["lat"] is not None else None,
+                lon=float(r["lon"]) if r["lon"] is not None else None,
+                formatted_address=r.get("formatted_address", "").strip() or None,
+                category=r.get("category"),
+                provider=r.get("provider"),
+                score=float(r["score"]) if r["score"] is not None else None,
+                distance_m=float(r["distance_m"]) if r["distance_m"] is not None else None,
+            )
+            for r in rows
+        ]
+        
+        duration_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
+        
+        # Build filters summary
+        filters_applied = {}
+        if use_text:
+            filters_applied["q"] = q_text
+        if use_geo:
+            filters_applied["location"] = {"lat": lat, "lon": lon, "radius_m": radius}
+        if start or end:
+            filters_applied["date_range"] = {"start": start, "end": end}
+        
+        logger.info(
+            f"Combined search returned {len(items)} results in {duration_ms:.2f}ms "
+            f"(filters: {list(filters_applied.keys())}, sort: {sort})"
+        )
+        
+        return CombinedSearchResponse(
+            items=items,
+            count=len(items),
+            filters=filters_applied,
+            sort=sort,
+            latency_ms=round(duration_ms, 2),
+        )
+        
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid parameter: {str(e)}")
+    except Exception as e:
+        logger.error(f"Combined search error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+
+
+@app.get("/events/near", response_model=NearbyEventsResponse, tags=["Events", "Location"])
+def search_nearby_events(
+    lat: float = Query(..., description="Latitude of search center point", ge=-90, le=90),
+    lon: float = Query(..., description="Longitude of search center point", ge=-180, le=180),
+    radius: int = Query(5000, description="Search radius in meters", ge=1, le=50000),
+    limit: int = Query(50, ge=1, le=200, description="Maximum results to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    [C2] Find events within a radius of a lat/lon point using PostGIS.
+    
+    Returns events within the specified radius, ordered by distance (closest first).
+    Requires PostGIS extension and geom column to be populated.
+    
+    Args:
+        lat: Latitude of search center (-90 to 90)
+        lon: Longitude of search center (-180 to 180)
+        radius: Search radius in meters (default: 5000m = 5km)
+        limit: Maximum number of results (1-200, default: 50)
+        offset: Pagination offset (default: 0)
+    
+    Returns:
+        NearbyEventsResponse with events sorted by distance
+    """
+    try:
+        # Log query start for performance tracking
+        start_time = datetime.now(timezone.utc)
+        
+        # PostGIS query: ST_DWithin for radius filter, ST_Distance for ordering
+        # Using SRID 4326 (WGS84) for lat/lon coordinates
+        sql = text("""
+            set search_path=app,public;
+            SELECT 
+                e.id, 
+                e.title, 
+                e.description,
+                e.start_at AS start_time,
+                e.end_at AS end_time,
+                e.venue_name,
+                e.city,
+                e.state,
+                e.lat,
+                e.lon,
+                c.name AS category,
+                e.provider,
+                ST_Distance(
+                    e.geom, 
+                    ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)
+                ) AS distance_m
+            FROM events e
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE e.geom IS NOT NULL
+              AND ST_DWithin(
+                  e.geom, 
+                  ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), 
+                  :radius
+              )
+              AND e.start_at > :now
+            ORDER BY distance_m ASC, e.start_at ASC
+            LIMIT :limit OFFSET :offset
+        """)
+        
+        rows = run_sql(
+            sql, 
+            {
+                "lat": lat, 
+                "lon": lon, 
+                "radius": radius, 
+                "limit": limit, 
+                "offset": offset,
+                "now": datetime.now(timezone.utc)
+            }
+        ).mappings().all()
+        
+        # Build response
+        items = [
+            NearbyEventOut(
+                id=str(r["id"]),
+                title=r["title"],
+                description=r.get("description"),
+                start_time=r["start_time"],
+                end_time=r.get("end_time"),
+                venue_name=r.get("venue_name"),
+                city=r.get("city"),
+                state=r.get("state"),
+                lat=float(r["lat"]) if r["lat"] is not None else None,
+                lon=float(r["lon"]) if r["lon"] is not None else None,
+                distance_m=float(r["distance_m"]),
+                category=r.get("category"),
+                provider=r.get("provider"),
+            )
+            for r in rows
+        ]
+        
+        duration_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
+        logger.info(
+            f"Nearby search at ({lat}, {lon}) radius={radius}m returned {len(items)} results in {duration_ms:.2f}ms"
+        )
+        
+        return NearbyEventsResponse(
+            items=items,
+            count=len(items),
+            query_lat=lat,
+            query_lon=lon,
+            radius_m=radius,
+            latency_ms=round(duration_ms, 2),
+        )
+        
+    except Exception as e:
+        logger.error(f"Nearby search error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Nearby search failed: {str(e)}")
+
+
+# ========================================
+# PROFILES & INTERESTS API (Person B)
+# ========================================
+def _validate_profile_id_header(x_profile_id: Optional[str]) -> Optional[UUID]:
+    """Helper to validate X-Profile-Id header"""
+    if x_profile_id is None:
+        return None
+    try:
+        return UUID(x_profile_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid UUID format in X-Profile-Id header: {x_profile_id}"
+        )
+
+
+@app.post("/profiles-mock", response_model=ProfileResponse, status_code=201, tags=["Profiles"])
+def create_profile_mock(
+    profile_data: ProfileCreate,
+    x_profile_id: Optional[str] = Header(None, description="Optional profile ID to use (must be valid UUID)"),
+):
+    """
+    [MOCK] Create a mock user profile when database is unavailable.
+    """
+    from datetime import datetime
+    
+    profile_id = uuid4()
+    user_id = profile_data.user_id if profile_data.user_id else uuid4()
+    email = profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
+
+    # Return mock profile without database access
+    return ProfileResponse(
+        id=profile_id,
+        user_id=user_id,
+        username=profile_data.username or f"user_{str(profile_id)[:8]}",
+        email=email,
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+    )
+
+@app.post("/profiles", response_model=ProfileResponse, status_code=201, tags=["Profiles"])
+def create_profile(
+    profile_data: ProfileCreate,
+    x_profile_id: Optional[str] = Header(None, description="Optional profile ID to use (must be valid UUID)"),
+):
+    """
+    [B1] Create a new user profile and initialize bandit state.
+    """
+    # Temporary fallback to mock when database is unavailable
+    try:
+        # Quick database test
+        run_sql(text("SELECT 1")).scalar()
+    except Exception:
+        # Database unavailable, use mock
+        return create_profile_mock(profile_data, x_profile_id)
+    
+    _validate_profile_id_header(x_profile_id)
+
+    profile_id = uuid4()
+    user_id = profile_data.user_id if profile_data.user_id else uuid4()
+    email = profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
+
+    try:
+        # Insert profile
+        run_sql(
+            text(
+                """
+                set search_path=app,public;
+                INSERT INTO profiles (id, user_id, username, email, created_at, updated_at)
+                VALUES (:id, :user_id, :username, :email, now(), now())
+                """
+            ),
+            {"id": profile_id, "user_id": user_id, "username": profile_data.username, "email": email},
+        )
+
+        # Bandit state init: dim = number of interests in INTEREST_ORDER + 2 additional features
+        # Bandit state init: use the full v2 feature dim
+        dim = feature_dim()
+        identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+        zero_vector = [0.0] * dim
+
+
+        run_sql(
+            text(
+                """
+                set search_path=app,public;
+                INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                VALUES (:profile_id, :dim, :a, :b, now())
+                ON CONFLICT (profile_id) DO NOTHING
+                """
+            ),
+            {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+        )
+
+        return ProfileResponse(id=profile_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to create profile: {str(e)}")
+
+
+@app.get("/interests-mock", response_model=List[InterestOut], tags=["Interests"])
+def get_interests_mock():
+    """Mock interests endpoint for when database is unavailable."""
+    from uuid import uuid4
+    return [
+        InterestOut(id=uuid4(), slug="music", name="Music", description="Concerts, festivals, live performances", icon="🎵", color="#FF6B6B"),
+        InterestOut(id=uuid4(), slug="sports", name="Sports", description="Games, matches, fitness events", icon="⚽", color="#4ECDC4"),
+        InterestOut(id=uuid4(), slug="food", name="Food & Drink", description="Restaurants, tastings, food festivals", icon="🍽️", color="#45B7D1"),
+        InterestOut(id=uuid4(), slug="arts", name="Arts & Culture", description="Museums, galleries, theater", icon="🎨", color="#96CEB4"),
+        InterestOut(id=uuid4(), slug="technology", name="Technology", description="Tech meetups, conferences, workshops", icon="💻", color="#FFEAA7"),
+        InterestOut(id=uuid4(), slug="outdoors", name="Outdoors", description="Hiking, parks, outdoor activities", icon="🌲", color="#DDA0DD")
+    ]
+
+@app.get("/interests", response_model=List[InterestOut], tags=["Interests"])
+def get_interests(x_profile_id: Optional[str] = Header(None, description="Optional profile ID (unused here)")):
+    """
+    [B2] Get the catalog of all available interests.
+    """
+    # Use real database data (database is working again)
+    logger.info("Fetching real interests from database")
+        
+    _validate_profile_id_header(x_profile_id)
+
+    rows = run_sql(
+        text(
+            """
+            set search_path=app,public;
+            SELECT id, slug, name, description, icon, color
+            FROM interests
+            ORDER BY name
+            """
+        )
+    ).mappings().all()
+
+    return [
+        InterestOut(
+            id=r["id"],
+            slug=r["slug"] or "",
+            name=r["name"],
+            description=r["description"],
+            icon=r["icon"],
+            color=r["color"],
+        )
+        for r in rows
+    ]
+
+
+
+@app.put("/profiles/{profile_id}/interests", status_code=200, tags=["Profiles", "Interests"])
+def update_profile_interests(
+    profile_id: UUID,
+    preferences: InterestPreferencesUpdate,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    replace: bool = Query(False, description="If true, replace the entire set: remove interests not in the payload"),
+):
+    """
+    - If replace=true: DELETE all existing interests for the profile, then insert only the ones in the payload with weight>0.
+    - If replace=false:
+        * weight>0  -> upsert
+        * weight==0 -> delete that one interest
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+
+    # Ensure profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+
+    # Resolve incoming interests to IDs
+    resolved: list[tuple[UUID, float]] = []
+    for item in preferences.items:
+        resolved_id = None
+        identifier = None
+
+        # Prefer explicit ID when provided
+        if item.id:
+            identifier = str(item.id)
+            row = run_sql(
+                text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
+                {"id": item.id},
+            ).fetchone()
+            if row:
+                resolved_id = row[0]
+
+        slug_value = (item.slug or "").strip() if item.slug is not None else None
+        if resolved_id is None and slug_value:
+            identifier = slug_value
+            row = run_sql(
+                text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
+                {"slug": slug_value},
+            ).fetchone()
+            if row:
+                resolved_id = row[0]
+
+        if resolved_id is None:
+            if identifier is None:
+                raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
+            raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
+
+        weight = max(0.0, min(1.0, item.weight))
+        resolved.append((resolved_id, weight))
+
+    if replace:
+        # Replace mode: clear everything, then reinsert only >0 weights
+        run_sql(
+            text("""
+                set search_path=app,public;
+                DELETE FROM user_interests WHERE profile_id = :pid
+            """),
+            {"pid": effective_profile_id},
+        )
+        # Insert the current selection
+        for interest_id, weight in resolved:
+            if weight > 0.0:
+                run_sql(
+                    text("""
+                        set search_path=app,public;
+                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                        ON CONFLICT (profile_id, interest_id)
+                        DO UPDATE SET weight = EXCLUDED.weight
+                    """),
+                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                )
+    else:
+        # Incremental mode: upsert positives, delete zeros
+        for interest_id, weight in resolved:
+            if weight <= 0.0:
+                run_sql(
+                    text("""
+                        set search_path=app,public;
+                        DELETE FROM user_interests
+                        WHERE profile_id = :pid AND interest_id = :iid
+                    """),
+                    {"pid": effective_profile_id, "iid": interest_id},
+                )
+            else:
+                run_sql(
+                    text("""
+                        set search_path=app,public;
+                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                        ON CONFLICT (profile_id, interest_id)
+                        DO UPDATE SET weight = EXCLUDED.weight
+                    """),
+                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                )
+
+    return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
+
+
+@app.get("/profiles/{profile_id}/interests", response_model=UserInterestsResponse, tags=["Profiles", "Interests"])
+def get_profile_interests(
+    profile_id: UUID, x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID")
+):
+    """
+    [B4] Get user's interest preferences.
+    """
+    # Use real database data (database is working again)
+    logger.info(f"Fetching real profile interests for profile {profile_id}")
+        
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+
+    rows = run_sql(
+        text(
+            """
+            set search_path=app,public;
+            SELECT i.id, i.slug, i.name, ui.weight
+            FROM user_interests ui
+            JOIN interests i ON i.id = ui.interest_id
+            WHERE ui.profile_id = :pid
+            ORDER BY ui.weight DESC, i.name
+            """
+        ),
+        {"pid": effective_profile_id},
+    ).mappings().all()
+
+    interests = [
+        UserInterestOut(
+            id=r["id"],
+            slug=r["slug"] or "",
+            name=r["name"],
+            weight=float(r["weight"]),
+        )
+        for r in rows
+    ]
+    return UserInterestsResponse(interests=interests)
+
+
+
+class FeedbackCreate(BaseModel):
+    """Request body for creating/updating feedback"""
+    profile_id: UUID = Field(..., description="Profile ID")
+    event_id: UUID = Field(..., description="Event ID")
+    rating: int = Field(..., ge=1, le=5, description="Rating from 1 to 5 stars")
+    review_text: Optional[str] = Field(None, max_length=1000, description="Optional review text")
+    would_recommend: Optional[bool] = Field(None, description="Whether user would recommend this event")
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "profile_id": "123e4567-e89b-12d3-a456-426614174000",
+                    "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                    "rating": 4,
+                    "review_text": "Great event, would recommend!",
+                    "would_recommend": True
+                }
+            ]
+        }
+    }
+
+
+class FeedbackResponse(BaseModel):
+    """Response for feedback creation/update"""
+    id: UUID
+    profile_id: UUID
+    event_id: UUID
+    rating: int
+    review_text: Optional[str] = None
+    would_recommend: Optional[bool] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "123e4567-e89b-12d3-a456-426614174002",
+                    "profile_id": "123e4567-e89b-12d3-a456-426614174000",
+                    "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                    "rating": 4,
+                    "review_text": "Great event, would recommend!",
+                    "would_recommend": True,
+                    "created_at": "2024-01-15T10:30:00Z",
+                    "updated_at": "2024-01-15T10:30:00Z"
+                }
+            ]
+        }
+    }
+
+
+class FeedbackItem(BaseModel):
+    """Individual feedback item for GET response"""
+    id: UUID
+    event_id: UUID
+    event_title: str
+    rating: int
+    review_text: Optional[str] = None
+    would_recommend: Optional[bool] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "123e4567-e89b-12d3-a456-426614174002",
+                    "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                    "event_title": "Baltimore Music Festival",
+                    "rating": 4,
+                    "review_text": "Great event, would recommend!",
+                    "would_recommend": True,
+                    "created_at": "2024-01-15T10:30:00Z",
+                    "updated_at": "2024-01-15T10:30:00Z"
+                }
+            ]
+        }
+    }
+
+
+class FeedbackListResponse(BaseModel):
+    """Response containing list of feedback items"""
+    items: List[FeedbackItem]
+    total: int
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174002",
+                            "event_id": "123e4567-e89b-12d3-a456-426614174001",
+                            "event_title": "Baltimore Music Festival",
+                            "rating": 4,
+                            "comment": "Great event, would recommend!",
+                            "created_at": "2024-01-15T10:30:00Z",
+                            "updated_at": "2024-01-15T10:30:00Z"
+                        }
+                    ],
+                    "total": 1
+                }
+            ]
+        }
+    }
+
+
+# === Deduplication & Provenance Models ===
+class EventAliasItem(BaseModel):
+    """Provenance record for an event from a specific source"""
+    source: str
+    source_event_id: str
+    created_at: datetime
+
+
+class EventProvenanceResponse(BaseModel):
+    """Response containing event provenance and aliases"""
+    event_id: str
+    canonical_event_id: Optional[str] = None
+    fetched_at: Optional[datetime] = None
+    last_seen: Optional[datetime] = None
+    source: Optional[str] = None
+    source_event_id: Optional[str] = None
+    aliases: List[EventAliasItem] = []
+
+
+class IntegrityCheckItem(BaseModel):
+    """Single integrity check result"""
+    check_name: str
+    passed: bool
+    issues: Optional[List[Dict[str, Any]]] = None
+    violations: Optional[List[Dict[str, Any]]] = None
+
+
+class IntegrityCheckResponse(BaseModel):
+    """Response containing all integrity check results"""
+    all_passed: bool
+    checks: List[IntegrityCheckItem]
+    timestamp: Optional[datetime] = None
+
+
+@app.post("/feedback", response_model=FeedbackResponse, status_code=200, tags=["Feedback"])
+def create_or_update_feedback(feedback_data: FeedbackCreate):
+    """
+    Create or update feedback for an event.
+    
+    Upserts feedback with validation of rating range and unique constraint.
+    Triggers learning updates for user preferences and bandit algorithm.
+    """
+    try:
+        # Verify profile exists
+        profile_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": feedback_data.profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
+
+        # Verify event exists
+        event_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+            {"eid": feedback_data.event_id},
+        ).fetchone()
+        if not event_check:
+            raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
+
+        # Upsert feedback
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
+                VALUES (gen_random_uuid(), :pid, :eid, :rating, :review_text, :would_recommend, now(), now())
+                ON CONFLICT (profile_id, event_id)
+                DO UPDATE SET 
+                    rating = EXCLUDED.rating,
+                    review_text = EXCLUDED.review_text,
+                    would_recommend = EXCLUDED.would_recommend,
+                    updated_at = now()
+                RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
+            """),
+            {
+                "pid": feedback_data.profile_id,
+                "eid": feedback_data.event_id,
+                "rating": feedback_data.rating,
+                "review_text": feedback_data.review_text,
+                "would_recommend": feedback_data.would_recommend,
+            },
+        ).fetchone()
+
+        if not result:
+            raise HTTPException(status_code=500, detail="Failed to create/update feedback")
+
+        try:
+            process_feedback_learning(
+                profile_id=feedback_data.profile_id,
+                event_id=feedback_data.event_id,
+                rating=feedback_data.rating
+            )
+        except Exception as e:
+            # Log the error but don't fail the feedback submission
+            print(f"Warning: Learning update failed: {e}")
+
+        return FeedbackResponse(
+            id=result[0],
+            profile_id=result[1],
+            event_id=result[2],
+            rating=result[3],
+            review_text=result[4],
+            would_recommend=result[5],
+            created_at=result[6],
+            updated_at=result[7],
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to process feedback: {str(e)}")
+
+
+@app.get("/feedback", response_model=FeedbackListResponse, tags=["Feedback"])
+def get_feedback(
+    profile_id: UUID = Query(..., description="Profile ID to get feedback for"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum number of items to return"),
+):
+    """
+    Get recent feedback ratings for a profile.
+    
+    Returns feedback items sorted by newest first, including event details.
+    Used for QA/UI display of user's feedback history.
+    """
+    try:
+        # Verify profile exists
+        profile_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
+
+        # Get feedback with event titles, sorted by newest first
+        rows = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
+                       f.would_recommend, f.created_at, f.updated_at
+                FROM feedback f
+                JOIN events e ON e.id = f.event_id
+                WHERE f.profile_id = :pid
+                ORDER BY f.created_at DESC
+                LIMIT :limit
+            """),
+            {"pid": profile_id, "limit": limit},
+        ).mappings().all()
+
+        # Get total count for this profile
+        total_count = run_sql(
+            text("set search_path=app,public; SELECT COUNT(*) FROM feedback WHERE profile_id = :pid"),
+            {"pid": profile_id},
+        ).scalar_one()
+
+        items = [
+            FeedbackItem(
+                id=r["id"],
+                event_id=r["event_id"],
+                event_title=r["event_title"],
+                rating=r["rating"],
+                review_text=r["review_text"],
+                would_recommend=r["would_recommend"],
+                created_at=r["created_at"],
+                updated_at=r["updated_at"],
+            )
+            for r in rows
+        ]
+
+        return FeedbackListResponse(items=items, total=total_count)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get feedback: {str(e)}")
+
+
+# === Deduplication & Provenance Endpoints ===
+@app.get("/events/{event_id}/provenance", response_model=EventProvenanceResponse, tags=["Provenance"])
+def get_event_provenance(event_id: UUID):
+    """
+    Get provenance information for an event (B3).
+    
+    Returns:
+    - Canonical event ID if this is a duplicate
+    - Source and external ID (provider provenance)
+    - Fetched and last seen timestamps
+    - All aliases (source history) for this event
+    """
+    try:
+        # Get event base provenance
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                select id, canonical_event_id, provider, external_id, fetched_at, last_seen
+                from events
+                where id = :event_id
+            """),
+            {"event_id": str(event_id)}
+        ).mappings().first()
+        
+        if not result:
+            raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+        
+        # Get canonical ID (may be self)
+        canonical_id = get_canonical_event(event_id)
+        
+        # Get aliases if this is a canonical event
+        aliases = []
+        if canonical_id and canonical_id == event_id:
+            alias_data = get_event_aliases(canonical_id)
+            aliases = [
+                EventAliasItem(
+                    source=a["source"],
+                    source_event_id=a["source_event_id"],
+                    created_at=a["created_at"]
+                )
+                for a in alias_data
+            ]
+        
+        return EventProvenanceResponse(
+            event_id=str(event_id),
+            canonical_event_id=str(result["canonical_event_id"]) if result["canonical_event_id"] else None,
+            fetched_at=result["fetched_at"],
+            last_seen=result["last_seen"],
+            source=result["provider"],
+            source_event_id=result["external_id"],
+            aliases=aliases
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get event provenance: {str(e)}")
+
+
+@app.get("/admin/integrity", response_model=IntegrityCheckResponse, tags=["Admin"])
+def run_integrity_checks():
+    """
+    Run all integrity checks on deduplication data (B4).
+    
+    Checks:
+    - No circular aliases
+    - No orphaned canonical references
+    - Uniqueness of (source, source_event_id) in aliases
+    - All alias canonical refs point to existing events
+    - No event is its own canonical
+    
+    Returns aggregated results with pass/fail status.
+    """
+    try:
+        results = run_all_checks()
+        
+        check_items = [
+            IntegrityCheckItem(
+                check_name=check.get("check_name", "unknown"),
+                passed=check.get("passed", False),
+                issues=check.get("issues"),
+                violations=check.get("violations")
+            )
+            for check in results.get("checks", [])
+        ]
+        
+        return IntegrityCheckResponse(
+            all_passed=results.get("all_passed", False),
+            checks=check_items,
+            timestamp=datetime.now(timezone.utc)
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to run integrity checks: {str(e)}")
+
+
+@app.post("/admin/sync-geom", tags=["Admin"])
+def sync_geom_endpoint():
+    """
+    [C2] Sync the geom column for all events with lat/lon but missing geom.
+    
+    This is useful for:
+    - Backfilling after running the PostGIS migration
+    - Fixing any events where geom got out of sync
+    
+    Returns:
+        Number of events updated
+    """
+    try:
+        updated_count = sync_event_geom()
+        logger.info(f"Synced geom column for {updated_count} events")
+        return {
+            "success": True,
+            "updated_count": updated_count,
+            "message": f"Successfully synced geom for {updated_count} events"
+        }
+    except Exception as e:
+        logger.error(f"Failed to sync geom: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to sync geom: {str(e)}")
+
+
+@app.get("/dev/explain", tags=["Development"])
+def explain_query(sql: str = Query(..., description="SELECT query to explain (read-only)")):
+    """
+    [C5] Development helper: EXPLAIN ANALYZE a SELECT query.
+    
+    Returns the query execution plan with timing and buffer statistics.
+    Only accepts SELECT queries for safety.
+    
+    **WARNING**: This endpoint should be disabled in production or protected with auth.
+    """
+    try:
+        # Safety check: only allow SELECT queries
+        sql_lower = sql.strip().lower()
+        if not sql_lower.startswith("select"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only SELECT queries are allowed. This is a read-only analysis tool."
+            )
+        
+        # Run EXPLAIN ANALYZE
+        explain_sql = text(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}")
+        result = run_sql(explain_sql)
+        plan = result.fetchone()[0]
+        
+        return {
+            "query": sql,
+            "plan": plan[0] if isinstance(plan, list) else plan,
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"EXPLAIN query failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to explain query: {str(e)}")
+
+
+# Run with uvicorn if executed directly
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=8000)

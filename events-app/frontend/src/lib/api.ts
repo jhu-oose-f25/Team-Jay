@@ -1,0 +1,347 @@
+import { EventItem, Category } from "@/types/event";
+
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+
+export interface ApiEvent {
+  id: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+  url?: string;
+  category?: string;
+  venue_name?: string;
+  city?: string;
+  state?: string;
+  organizer_name?: string;
+  provider?: string;
+  distance_mi?: number;
+  score: number;
+  explanations?: string[];
+}
+
+export interface ApiEventsResponse {
+  items: ApiEvent[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+// Convert API event to frontend EventItem format
+function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
+  return {
+    id: apiEvent.id,
+    title: apiEvent.title,
+    startAt: apiEvent.start_at,
+    endAt: apiEvent.end_at,
+    venue: {
+      id: `venue-${apiEvent.id}`,
+      name: apiEvent.venue_name || "Unknown Venue",
+      address: apiEvent.venue_name || "Unknown Venue",
+      city: apiEvent.city || "Baltimore",
+      state: apiEvent.state || "MD",
+    },
+    organizer: {
+      id: `org-${apiEvent.id}`,
+      name: apiEvent.organizer_name || apiEvent.provider || "Event Organizer",
+    },
+    provider: apiEvent.provider,
+    distanceMiles: apiEvent.distance_mi,
+    categories:
+      apiEvent.category && apiEvent.category !== "Uncategorized"
+        ? [apiEvent.category as Category]
+        : ["Other"],
+    thumbnailUrl: undefined,
+    popularity: Math.round(apiEvent.score * 100),
+    reasonBlurb: apiEvent.score > 0.8 ? "Highly recommended" : "Popular event",
+    explanations: apiEvent.explanations,
+  };
+}
+
+export async function fetchEventsFromAPI(
+  page: number = 1,
+  pageSize: number = 12,
+  filters?: {
+    dateStart?: string;
+    dateEnd?: string;
+    category?: string;
+    distanceMi?: number;
+    lat?: number;
+    lon?: number;
+    rankBy?: string;
+    profileId?: string;
+    strategy?: "bandit" | "classic";
+    explain?: boolean;
+  }
+): Promise<{ items: EventItem[]; total: number; totalPages?: number }> {
+  try {
+    const params = new URLSearchParams({
+      page: page.toString(),
+      page_size: pageSize.toString(),
+    });
+
+    if (filters?.dateStart) {
+      params.append("date_start", filters.dateStart);
+    }
+    if (filters?.dateEnd) {
+      params.append("date_end", filters.dateEnd);
+    }
+    if (filters?.category) {
+      params.append("category", filters.category);
+    }
+    if (filters?.distanceMi) {
+      params.append("distance_mi", filters.distanceMi.toString());
+    }
+    if (filters?.lat) {
+      params.append("lat", filters.lat.toString());
+    }
+    if (filters?.lon) {
+      params.append("lon", filters.lon.toString());
+    }
+    if (filters?.rankBy) {
+      params.append("rank_by", filters.rankBy);
+    }
+    if (filters?.profileId) {
+      params.append("profile_id", filters.profileId);
+    }
+    if (filters?.strategy) {
+      params.append("strategy", filters.strategy);
+    }
+    if (filters?.explain) {
+      params.append("explain", filters.explain.toString());
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/events?${params.toString()}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        // Add timeout to prevent hanging requests
+        signal: AbortSignal.timeout(10000), // 10 second timeout
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `API request failed: ${response.status} ${response.statusText}`
+      );
+    }
+
+    const apiResponse: ApiEventsResponse = await response.json();
+
+    // Convert API events to frontend format
+    const items = apiResponse.items.map(convertApiEventToEventItem);
+
+    return {
+      items,
+      total: apiResponse.total,
+      totalPages: apiResponse.total_pages,
+    };
+  } catch (error) {
+    console.error("Error fetching events from API:", error);
+    throw error;
+  }
+}
+
+export async function checkBackendHealth(): Promise<boolean> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/healthz`);
+    const data = await response.json();
+    return data.ok === true;
+  } catch (error) {
+    console.error("Backend health check failed:", error);
+    return false;
+  }
+}
+
+// Profile Management APIs
+export interface ProfileCreate {
+  username?: string;
+  email?: string;
+}
+
+export interface ProfileResponse {
+  id: string;
+}
+
+export interface Interest {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  color?: string;
+}
+
+export interface InterestPreference {
+  slug?: string;
+  id?: string;
+  weight: number;
+}
+
+export interface InterestPreferencesUpdate {
+  items: InterestPreference[];
+}
+
+export interface UserInterest {
+  id: string;
+  slug: string;
+  name: string;
+  weight: number;
+}
+
+export interface UserInterestsResponse {
+  interests: UserInterest[];
+}
+
+export async function createProfile(
+  profileData?: ProfileCreate
+): Promise<ProfileResponse> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/profiles`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(profileData || {}),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to create profile: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error creating profile:", error);
+    throw error;
+  }
+}
+
+export async function getInterests(): Promise<Interest[]> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/interests`);
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch interests: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error fetching interests:", error);
+    throw error;
+  }
+}
+
+export async function updateProfileInterests(
+  profileId: string,
+  preferences: InterestPreferencesUpdate,
+  replace: boolean = false
+): Promise<void> {
+  try {
+    const query = replace ? "?replace=true" : "";
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/interests${query}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(preferences),
+      }
+    );
+
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const data = await response.json();
+        detail = data?.detail ? ` - ${JSON.stringify(data.detail)}` : "";
+      } catch {
+        try {
+          const text = await response.text();
+          detail = text ? ` - ${text}` : "";
+        } catch {
+          // ignore
+        }
+      }
+      throw new Error(
+        `Failed to update interests: ${response.status} ${response.statusText}${detail}`
+      );
+    }
+  } catch (error) {
+    console.error("Error updating interests:", error);
+    throw error;
+  }
+}
+
+export async function getProfileInterests(
+  profileId: string
+): Promise<UserInterestsResponse> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/interests`
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch profile interests: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error fetching profile interests:", error);
+    throw error;
+  }
+}
+
+// Feedback APIs
+export interface FeedbackCreate {
+  profile_id: string;
+  event_id: string;
+  rating: number;
+  review_text?: string;
+  would_recommend?: boolean;
+}
+
+export interface FeedbackResponse {
+  id: string;
+  profile_id: string;
+  event_id: string;
+  rating: number;
+  review_text?: string;
+  would_recommend?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function submitFeedback(
+  feedbackData: FeedbackCreate
+): Promise<FeedbackResponse> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/feedback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(feedbackData),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to submit feedback: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error submitting feedback:", error);
+    throw error;
+  }
+}
