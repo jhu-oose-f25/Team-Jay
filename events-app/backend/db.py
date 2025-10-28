@@ -36,3 +36,27 @@ def run_sql(query: Any, params: Mapping[str, Any] | None = None) -> CursorResult
 
     with engine.begin() as conn:
         return conn.execute(query, params)
+
+
+def sync_event_geom() -> int:
+    """
+    Sync the geom column for all events with lat/lon but missing geom.
+    
+    This is useful for:
+    - Backfilling after the PostGIS migration
+    - Fixing any events where geom got out of sync
+    
+    Returns:
+        Number of events updated
+    """
+    result = run_sql(
+        text("""
+            SET search_path = app, public;
+            UPDATE events
+            SET geom = ST_SetSRID(ST_MakePoint(lon, lat), 4326)
+            WHERE geom IS NULL 
+              AND lat IS NOT NULL 
+              AND lon IS NOT NULL
+        """)
+    )
+    return result.rowcount

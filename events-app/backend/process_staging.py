@@ -47,16 +47,23 @@ def process_staging_event(staging_event: Dict[str, Any]) -> bool:
             end_at = staging_event['start_at'] + timedelta(hours=2)
         
         # Insert into main events table
+        # Note: geom is computed from lat/lon using PostGIS
         insert_query = text("""
             SET search_path = app, public;
             INSERT INTO events (
                 provider, external_id, title, description, start_at, end_at, url,
                 price, category, venue_name, address_line1, city, state,
-                lat, lon, organizer_name, created_at, updated_at
+                lat, lon, geom, organizer_name, created_at, updated_at
             ) VALUES (
                 :provider, :external_id, :title, :description, :start_at, :end_at, :url,
                 :price, :category, :venue_name, :address_line1, :city, :state,
-                :lat, :lon, :organizer_name, NOW(), NOW()
+                :lat, :lon, 
+                CASE 
+                    WHEN :lat IS NOT NULL AND :lon IS NOT NULL 
+                    THEN ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)
+                    ELSE NULL
+                END,
+                :organizer_name, NOW(), NOW()
             )
             ON CONFLICT (provider, external_id) DO UPDATE SET
                 title = EXCLUDED.title,
@@ -72,6 +79,11 @@ def process_staging_event(staging_event: Dict[str, Any]) -> bool:
                 state = EXCLUDED.state,
                 lat = EXCLUDED.lat,
                 lon = EXCLUDED.lon,
+                geom = CASE 
+                    WHEN EXCLUDED.lat IS NOT NULL AND EXCLUDED.lon IS NOT NULL 
+                    THEN ST_SetSRID(ST_MakePoint(EXCLUDED.lon, EXCLUDED.lat), 4326)
+                    ELSE NULL
+                END,
                 organizer_name = EXCLUDED.organizer_name,
                 updated_at = NOW()
         """)
