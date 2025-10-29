@@ -85,7 +85,7 @@ chmod +x start-fullstack.sh
 - **Location Search:** Find events within a radius
 - **Multi-Category Filter:** Select multiple categories at once (e.g., Music + Arts)
 - **Noise Level Filter:** Filter by quiet/medium/loud events
-- **Group Level Filter:** Filter by small group/large group etc
+- **Group Level Filter:** Filter by small group/large
 
 
 
