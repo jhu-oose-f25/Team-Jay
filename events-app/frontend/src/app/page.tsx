@@ -1,16 +1,16 @@
-'use client';
+"use client";
 
-import { useState, useEffect, useCallback } from 'react';
-import { EventGrid } from '@/components/event-grid';
-import { FilterBar } from '@/components/filter-bar';
-import { ErrorState } from '@/components/error-state';
-import { Button } from '@/components/ui/button';
-import { fetchEventsFromAPI } from '@/lib/api';
-import { fetchEventsMock } from '@/lib/data';
-import { EventItem, Category } from '@/types/event';
-import { useSearch } from '@/contexts/search-context';
-import { useProfile } from '@/contexts/profile-context';
-import { InterestsPicker } from '@/components/interests-picker';
+import { useState, useEffect, useCallback } from "react";
+import { EventGrid } from "@/components/event-grid";
+import { FilterBar } from "@/components/filter-bar";
+import { ErrorState } from "@/components/error-state";
+import { Button } from "@/components/ui/button";
+import { fetchEventsFromAPI } from "@/lib/api";
+import { fetchEventsMock } from "@/lib/data";
+import { EventItem, Category } from "@/types/event";
+import { useSearch } from "@/contexts/search-context";
+import { useProfile } from "@/contexts/profile-context";
+import { InterestsPicker } from "@/components/interests-picker";
 
 export default function Home() {
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -18,22 +18,30 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
+  const [backendConnected, setBackendConnected] = useState<boolean | null>(
+    null
+  );
   const [showInterestsPicker, setShowInterestsPicker] = useState(false);
   const { search } = useSearch();
   const { profileId, userInterests, isLoading: profileLoading } = useProfile();
 
   // Filter state
   const [filters, setFilters] = useState<{
-    datePreset?: 'Today' | 'This Weekend' | 'Next 7 Days' | 'All';
+    datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
     categories?: Category[];
     distance?: 5 | 10 | 25 | 50 | undefined;
-    rankBy?: 'score' | 'date_asc' | 'date_desc' | 'distance' | 'title_asc' | 'title_desc';
+    rankBy?:
+      | "score"
+      | "date_asc"
+      | "date_desc"
+      | "distance"
+      | "title_asc"
+      | "title_desc";
   }>({
-    datePreset: 'All',
+    datePreset: "All",
     categories: [],
     distance: undefined,
-    rankBy: 'score'
+    rankBy: "score",
   });
 
   // Helper function to convert date presets to date ranges
@@ -42,88 +50,98 @@ export default function Home() {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
     switch (filters.datePreset) {
-      case 'Today':
+      case "Today":
         return {
           start: today.toISOString(),
-          end: new Date(today.getTime() + 24 * 60 * 60 * 1000).toISOString()
+          end: new Date(today.getTime() + 24 * 60 * 60 * 1000).toISOString(),
         };
-      case 'This Weekend':
+      case "This Weekend":
         const saturday = new Date(today);
         saturday.setDate(today.getDate() + (6 - today.getDay()));
         const sunday = new Date(saturday);
         sunday.setDate(saturday.getDate() + 1);
         return {
           start: saturday.toISOString(),
-          end: new Date(sunday.getTime() + 24 * 60 * 60 * 1000).toISOString()
+          end: new Date(sunday.getTime() + 24 * 60 * 60 * 1000).toISOString(),
         };
-      case 'Next 7 Days':
+      case "Next 7 Days":
         return {
           start: today.toISOString(),
-          end: new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString()
+          end: new Date(
+            today.getTime() + 7 * 24 * 60 * 60 * 1000
+          ).toISOString(),
         };
       default:
         return {
           start: today.toISOString(),
-          end: new Date(today.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString()
+          end: new Date(
+            today.getTime() + 180 * 24 * 60 * 60 * 1000
+          ).toISOString(),
         };
     }
   }, [filters.datePreset]);
 
-  const loadEvents = useCallback(async (pageNum: number) => {
-    try {
-      setIsLoading(true);
-      setError(null);
-
-      // Try backend API first, fallback to mock data
+  const loadEvents = useCallback(
+    async (pageNum: number) => {
       try {
-        console.log('Trying backend API for events');
-        const dateFilters = getDateFilters();
-        const result = await fetchEventsFromAPI(pageNum, 12, {
-          dateStart: dateFilters.start,
-          dateEnd: dateFilters.end,
-          category: filters.categories?.[0], // Use first category for now
-          distanceMi: filters.distance,
-          lat: 39.3302, // JHU coordinates
-          lon: -76.6219,
-          rankBy: filters.rankBy,
-          profileId: profileId || undefined,
-          strategy: profileId ? 'bandit' : 'classic',
-          explain: true
-        });
+        setIsLoading(true);
+        setError(null);
 
-        // Set backend as connected
-        setBackendConnected(true);
-
-        // Use the total pages from the API response
-        const calculatedTotalPages = result.totalPages || Math.ceil(result.total / 12);
-        console.log(`Backend total events: ${result.total}, Total pages: ${calculatedTotalPages}`);
-        setTotalPages(calculatedTotalPages);
-        console.log(`Set totalPages to: ${calculatedTotalPages}`);
-
-        setEvents(result.items);
-        setCurrentPage(pageNum);
-      } catch (apiError) {
-        console.log('Backend API failed, using mock data:', apiError);
-        setBackendConnected(false);
-
+        // Try backend API first, fallback to mock data
         try {
-          // Use mock data as fallback
-          const result = await fetchEventsMock(pageNum, 12);
-          setTotalPages(Math.ceil(result.total / 12));
+          console.log("Trying backend API for events");
+          const dateFilters = getDateFilters();
+          const result = await fetchEventsFromAPI(pageNum, 12, {
+            dateStart: dateFilters.start,
+            dateEnd: dateFilters.end,
+            categories: filters.categories, // Pass all selected categories
+            distanceMi: filters.distance,
+            lat: 39.3302, // JHU coordinates
+            lon: -76.6219,
+            rankBy: filters.rankBy,
+            profileId: profileId || undefined,
+            strategy: profileId ? "bandit" : "classic",
+            explain: true,
+          });
+
+          // Set backend as connected
+          setBackendConnected(true);
+
+          // Use the total pages from the API response
+          const calculatedTotalPages =
+            result.totalPages || Math.ceil(result.total / 12);
+          console.log(
+            `Backend total events: ${result.total}, Total pages: ${calculatedTotalPages}`
+          );
+          setTotalPages(calculatedTotalPages);
+          console.log(`Set totalPages to: ${calculatedTotalPages}`);
+
           setEvents(result.items);
           setCurrentPage(pageNum);
-        } catch (mockError) {
-          console.error('Mock data also failed:', mockError);
-          throw new Error('Both API and mock data failed to load');
+        } catch (apiError) {
+          console.log("Backend API failed, using mock data:", apiError);
+          setBackendConnected(false);
+
+          try {
+            // Use mock data as fallback
+            const result = await fetchEventsMock(pageNum, 12);
+            setTotalPages(Math.ceil(result.total / 12));
+            setEvents(result.items);
+            setCurrentPage(pageNum);
+          } catch (mockError) {
+            console.error("Mock data also failed:", mockError);
+            throw new Error("Both API and mock data failed to load");
+          }
         }
+      } catch (err) {
+        setError("Failed to load events. Please try again.");
+        console.error("Error loading events:", err);
+      } finally {
+        setIsLoading(false);
       }
-    } catch (err) {
-      setError('Failed to load events. Please try again.');
-      console.error('Error loading events:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [filters, profileId, getDateFilters, userInterests]);
+    },
+    [filters, profileId, getDateFilters, userInterests]
+  );
 
   const handlePageChange = (newPage: number) => {
     if (newPage >= 1 && newPage <= totalPages && newPage !== currentPage) {
@@ -145,11 +163,16 @@ export default function Home() {
       const searchTerm = search.toLowerCase();
       const matchesSearch =
         event.title.toLowerCase().includes(searchTerm) ||
-        (event.venue?.name || '').toLowerCase().includes(searchTerm) ||
-        event.categories.some(cat => cat.toLowerCase().includes(searchTerm)) ||
+        (event.venue?.name || "").toLowerCase().includes(searchTerm) ||
+        event.categories.some((cat) =>
+          cat.toLowerCase().includes(searchTerm)
+        ) ||
         ((event.venue?.addressShort || event.venue?.city) &&
-         (event.venue?.addressShort || event.venue?.city)?.toLowerCase().includes(searchTerm)) ||
-        (event.organizer?.name && event.organizer.name.toLowerCase().includes(searchTerm));
+          (event.venue?.addressShort || event.venue?.city)
+            ?.toLowerCase()
+            .includes(searchTerm)) ||
+        (event.organizer?.name &&
+          event.organizer.name.toLowerCase().includes(searchTerm));
 
       if (!matchesSearch) return false;
     }
@@ -158,7 +181,7 @@ export default function Home() {
     if (!backendConnected) {
       // Category filter
       if (filters.categories && filters.categories.length > 0) {
-        const hasMatchingCategory = event.categories.some(cat =>
+        const hasMatchingCategory = event.categories.some((cat) =>
           filters.categories!.includes(cat)
         );
         if (!hasMatchingCategory) return false;
@@ -170,23 +193,29 @@ export default function Home() {
       }
 
       // Date filter (simplified - would need more complex date logic for production)
-      if (filters.datePreset && filters.datePreset !== 'All') {
+      if (filters.datePreset && filters.datePreset !== "All") {
         const eventDate = new Date(event.startAt);
         const now = new Date();
-        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const today = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate()
+        );
 
         switch (filters.datePreset) {
-          case 'Today':
+          case "Today":
             const isToday = eventDate.toDateString() === today.toDateString();
             if (!isToday) return false;
             break;
-          case 'This Weekend':
+          case "This Weekend":
             const dayOfWeek = eventDate.getDay();
             const isWeekend = dayOfWeek === 0 || dayOfWeek === 6; // Sunday or Saturday
             if (!isWeekend) return false;
             break;
-          case 'Next 7 Days':
-            const weekFromNow = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
+          case "Next 7 Days":
+            const weekFromNow = new Date(
+              today.getTime() + 7 * 24 * 60 * 60 * 1000
+            );
             if (eventDate < today || eventDate > weekFromNow) return false;
             break;
         }
@@ -202,10 +231,10 @@ export default function Home() {
 
   const handleClearFilters = () => {
     setFilters({
-      datePreset: 'All',
+      datePreset: "All",
       categories: [],
       distance: undefined,
-      rankBy: 'score'
+      rankBy: "score",
     });
   };
 
@@ -220,7 +249,14 @@ export default function Home() {
     if (!profileLoading) {
       loadEvents(1);
     }
-  }, [filters.datePreset, filters.categories, filters.distance, filters.rankBy, profileLoading, loadEvents]);
+  }, [
+    filters.datePreset,
+    filters.categories,
+    filters.distance,
+    filters.rankBy,
+    profileLoading,
+    loadEvents,
+  ]);
 
   // Reload events when interests change
   useEffect(() => {
@@ -253,8 +289,8 @@ export default function Home() {
             <div className="p-6">
               <div className="flex justify-between items-center mb-4">
                 <h2 className="text-2xl font-bold">Set Your Interests</h2>
-                <Button 
-                  variant="ghost" 
+                <Button
+                  variant="ghost"
                   onClick={() => setShowInterestsPicker(false)}
                   className="text-gray-500 hover:text-gray-700"
                 >
@@ -263,7 +299,7 @@ export default function Home() {
               </div>
               <InterestsPicker />
               <div className="flex justify-end mt-6">
-                <Button 
+                <Button
                   onClick={() => setShowInterestsPicker(false)}
                   className="px-6"
                 >
@@ -280,13 +316,14 @@ export default function Home() {
         {/* Title Section */}
         <div className="flex-1">
           <h1 className="font-display font-bold text-3xl md:text-4xl text-[var(--fg)] mb-2">
-            {profileId && userInterests.length > 0 ? 'Your Personalized Events' : 'Discover Amazing Events'}
+            {profileId && userInterests.length > 0
+              ? "Your Personalized Events"
+              : "Discover Amazing Events"}
           </h1>
           <p className="text-lg text-muted-foreground">
-            {profileId && userInterests.length > 0 
-              ? 'Events tailored to your interests' 
-              : 'Find the best events happening in Baltimore'
-            }
+            {profileId && userInterests.length > 0
+              ? "Events tailored to your interests"
+              : "Find the best events happening in Baltimore"}
           </p>
         </div>
 
@@ -295,25 +332,30 @@ export default function Home() {
           {/* Interests Management */}
           {profileId && (
             <div className="flex gap-2">
-              <Button 
-                variant="outline" 
+              <Button
+                variant="outline"
                 size="sm"
                 onClick={() => setShowInterestsPicker(true)}
               >
-                {userInterests.length > 0 ? 'Update Interests' : 'Set Interests'}
+                {userInterests.length > 0
+                  ? "Update Interests"
+                  : "Set Interests"}
               </Button>
             </div>
           )}
 
           {/* Active Filter Tags */}
           <div className="flex flex-wrap gap-2 justify-center lg:justify-end">
-            {filters.datePreset && filters.datePreset !== 'All' && (
+            {filters.datePreset && filters.datePreset !== "All" && (
               <span className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-[#f59e0b]/10 text-[#d97706] border border-[#f59e0b]/20">
                 {filters.datePreset}
               </span>
             )}
             {filters.categories?.map((category) => (
-              <span key={category} className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-[var(--brand)]/10 text-[var(--brand-700)] border border-[var(--brand)]/20">
+              <span
+                key={category}
+                className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-[var(--brand)]/10 text-[var(--brand-700)] border border-[var(--brand)]/20"
+              >
                 {category}
               </span>
             ))}
@@ -327,9 +369,13 @@ export default function Home() {
           {/* Status Indicator */}
           {backendConnected !== null && (
             <div className="flex items-center gap-2 text-sm">
-              <div className={`w-2 h-2 rounded-full ${backendConnected ? 'bg-green-500' : 'bg-yellow-500'}`}></div>
+              <div
+                className={`w-2 h-2 rounded-full ${
+                  backendConnected ? "bg-green-500" : "bg-yellow-500"
+                }`}
+              ></div>
               <span className="text-muted-foreground">
-                {backendConnected ? 'Live data' : 'Sample data'}
+                {backendConnected ? "Live data" : "Sample data"}
               </span>
               {profileId && userInterests.length > 0 && (
                 <>
@@ -392,7 +438,6 @@ export default function Home() {
           </Button>
         </div>
       )}
-
     </div>
   );
 }
