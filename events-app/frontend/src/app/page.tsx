@@ -100,7 +100,7 @@ export default function Home() {
             lon: -76.6219,
             rankBy: filters.rankBy,
             profileId: profileId || undefined,
-            strategy: "classic", // Use classic for better provider diversity
+            strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
           });
 
