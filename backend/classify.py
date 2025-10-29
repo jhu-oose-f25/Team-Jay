@@ -24,6 +24,7 @@ OLLAMA_HOST   = os.getenv("OLLAMA_HOST", "http://localhost:11434") # change if r
 
 _ALLOWED = ["big_group", "small_group", "family", "date_night", "solo"]
 _CATEGORY_ALLOWED = ["Music", "Arts", "Theatre", "Social", "Sports", "Academic", "Film", "Tech", "Volunteering", "Outdoors", "Food", "Other"]
+_NOISE_LEVEL_ALLOWED = ["quiet", "medium", "loud"]
 
 # ── Heuristic fallback (fast, cheap) ──────────────────────────────────────────
 def _heuristic_group_type(ev: Dict) -> Tuple[str, float, str]:
@@ -368,3 +369,160 @@ def classify_event_category(event_row: Dict) -> Tuple[str, float, str]:
     category, confidence, model = _call_llm_category(payload)
     logger.info(f"Classified '{event_row.get('title', '')[:50]}' as '{category}' (confidence={confidence:.2f}, model={model})")
     return category, confidence, model
+
+# ── Noise Level Classification (NEW) ─────────────────────────────────────────
+
+def _heuristic_noise_level(ev: Dict) -> Tuple[str, float, str]:
+    """Heuristic fallback for noise level classification (fast, cheap)."""
+    title = (ev.get("title") or "").lower()
+    desc  = (ev.get("description") or "").lower()
+    cat   = (ev.get("category") or "").lower()
+    text_blob = " ".join([title, desc, cat])
+
+    # Loud events: concerts, sports, festivals, nightlife
+    if any(k in text_blob for k in ["concert", "rock", "metal", "edm", "dj", "festival", "rave", "nightclub", "sports", "stadium", "arena", "game", "championship", "party", "dance club"]):
+        return "loud", 0.75, "heuristic-v1"
+    
+    # Quiet events: libraries, galleries, readings, lectures, meditation
+    if any(k in text_blob for k in ["library", "reading", "lecture", "seminar", "meditation", "yoga", "gallery", "museum", "exhibition", "film screening", "quiet", "silent", "acoustic", "chamber music", "solo recital"]):
+        return "quiet", 0.70, "heuristic-v1"
+    
+    # Medium: theatre, workshops, cafes, networking
+    if any(k in text_blob for k in ["theatre", "theater", "workshop", "class", "networking", "meetup", "cafe", "restaurant", "social", "brunch", "dinner", "jazz"]):
+        return "medium", 0.65, "heuristic-v1"
+    
+    # Default based on category
+    if cat in ["music"]:
+        return "loud", 0.60, "heuristic-v1"
+    elif cat in ["academic", "film"]:
+        return "quiet", 0.60, "heuristic-v1"
+    
+    return "medium", 0.50, "heuristic-v1"
+
+def _sanitize_noise_level_conf(obj: dict) -> tuple[str, float]:
+    """Sanitize LLM response for noise level classification."""
+    label = (obj.get("noise_level") or "").strip().lower()
+    try:
+        conf = float(obj.get("confidence", 0.0))
+    except Exception:
+        conf = 0.0
+    if label not in _NOISE_LEVEL_ALLOWED:
+        label = "medium"
+    conf = min(max(conf, 0.0), 1.0)
+    return label, conf
+
+def _noise_level_prompt_and_hash(payload: Dict) -> tuple[str, str, str]:
+    """Create LLM prompt for noise level classification."""
+    system = (
+        "You classify events into exactly one noise level from "
+        f"{_NOISE_LEVEL_ALLOWED}. Return strict JSON: "
+        "{\"noise_level\":\"<one of the allowed>\",\"confidence\":0..1}. "
+        "Use title/description/category as cues. Guidelines: "
+        "- 'loud': Concerts (rock/pop/EDM), sports games, festivals, nightclubs, dance parties "
+        "- 'quiet': Libraries, lectures, film screenings, galleries, museums, readings, meditation, chamber music "
+        "- 'medium': Theatre, workshops, networking events, restaurants, cafes, jazz clubs, academic talks "
+        "Consider the typical environment and expected sound levels."
+    )
+    user = {
+        "title": payload.get("title"),
+        "description": payload.get("description"),
+        "category": payload.get("category"),
+    }
+    ph = hashlib.sha256(json.dumps(user, sort_keys=True).encode()).hexdigest()[:16]
+    return system, json.dumps(user, ensure_ascii=False), ph
+
+def _call_llm_noise_level_ollama(payload: Dict) -> Tuple[str, float, str]:
+    """Call Ollama LLM for noise level classification."""
+    system, user_json, _ = _noise_level_prompt_and_hash(payload)
+    try:
+        # Try chat API first
+        body = {
+            "model": LLM_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user",   "content": user_json},
+            ],
+            "stream": False,
+            "options": {"temperature": 0.2},
+        }
+        r = requests.post(f"{OLLAMA_HOST}/api/chat", json=body, timeout=LLM_TIMEOUT_S)
+        r.raise_for_status()
+        data = r.json()
+        content = (data.get("message", {}) or {}).get("content", "").strip()
+        parsed = _extract_json(content)
+        label, conf = _sanitize_noise_level_conf(parsed)
+        return label, conf, data.get("model", LLM_MODEL)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            # Fall back to generate API
+            logger.info("Ollama /api/chat not found; falling back to /api/generate")
+            prompt = f"{system}\n\nUSER:\n{user_json}\n\nJSON ONLY:"
+            body = {"model": LLM_MODEL, "prompt": prompt, "options": {"temperature": 0}, "stream": False}
+            r = requests.post(f"{OLLAMA_HOST}/api/generate", json=body, timeout=LLM_TIMEOUT_S)
+            r.raise_for_status()
+            data = r.json()
+            content = (data.get("response") or "").strip()
+            parsed = _extract_json(content)
+            label, conf = _sanitize_noise_level_conf(parsed)
+            return label, conf, data.get("model", LLM_MODEL)
+        raise
+
+def _call_llm_noise_level_openai(payload: Dict) -> Tuple[str, float, str]:
+    """Call OpenAI for noise level classification."""
+    import openai
+    client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    system, user_json, _ = _noise_level_prompt_and_hash(payload)
+    resp = client.chat.completions.create(
+        model=LLM_MODEL,
+        messages=[{"role": "system", "content": system},
+                  {"role": "user",   "content": user_json}],
+        temperature=0.2,
+        max_tokens=128,
+        timeout=LLM_TIMEOUT_S,
+    )
+    content = resp.choices[0].message.content.strip()
+    parsed = _extract_json(content)
+    label, conf = _sanitize_noise_level_conf(parsed)
+    return label, conf, getattr(resp, "model", LLM_MODEL)
+
+def _call_llm_noise_level(payload: Dict) -> Tuple[str, float, str]:
+    """Call LLM for noise level classification with fallback to heuristic."""
+    if not LLM_ENABLED:
+        return _heuristic_noise_level(payload)
+
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            if LLM_PROVIDER == "ollama":
+                return _call_llm_noise_level_ollama(payload)
+            elif LLM_PROVIDER == "openai":
+                return _call_llm_noise_level_openai(payload)
+            else:
+                logger.warning(f"Unknown LLM_PROVIDER={LLM_PROVIDER}; using heuristic for noise level.")
+                return _heuristic_noise_level(payload)
+        except Exception as e:
+            logger.warning(f"LLM noise level classify error (attempt {attempt}): {e}")
+            if attempt >= LLM_RETRIES:
+                return _heuristic_noise_level(payload)
+            time.sleep(0.25)
+
+def classify_event_noise_level(event_row: Dict) -> Tuple[str, float, str]:
+    """
+    Classify an event's anticipated noise level using LLM or heuristics.
+    
+    Args:
+        event_row: Dict with 'title', 'description', and optionally 'category' keys
+        
+    Returns:
+        Tuple of (noise_level, confidence, model_used)
+        noise_level will be one of: "quiet", "medium", "loud"
+    """
+    payload = {
+        "title": event_row.get("title"),
+        "description": event_row.get("description"),
+        "category": event_row.get("category"),
+    }
+    noise_level, confidence, model = _call_llm_noise_level(payload)
+    logger.info(f"Classified '{event_row.get('title', '')[:50]}' as '{noise_level}' noise (confidence={confidence:.2f}, model={model})")
+    return noise_level, confidence, model
