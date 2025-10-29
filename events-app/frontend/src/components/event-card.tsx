@@ -58,7 +58,7 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
   const { profileId } = useProfile();
   
   // Check if event has location data
-  const hasLocation = event.venue?.lat && event.venue?.lon;
+  const hasLocation = event.venue?.latitude && event.venue?.longitude;
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -223,13 +223,13 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                         <EventsMap
                           items={[{
                             id: event.id,
-                            lat: event.venue!.lat!,
-                            lon: event.venue!.lon!,
+                            lat: event.venue!.latitude!,
+                            lon: event.venue!.longitude!,
                             title: event.title,
                             venue_name: event.venue?.name,
                             start_time: event.startAt
                           }]}
-                          center={[event.venue!.lat!, event.venue!.lon!]}
+                          center={[event.venue!.latitude!, event.venue!.longitude!]}
                           zoom={15}
                           height={400}
                         />
@@ -240,7 +240,7 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                         <Button
                           className="flex-1"
                           onClick={() => {
-                            const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${event.venue!.lat},${event.venue!.lon}`;
+                            const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${event.venue!.latitude},${event.venue!.longitude}`;
                             window.open(googleMapsUrl, '_blank');
                           }}
                         >
@@ -250,7 +250,7 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                         <Button
                           variant="outline"
                           onClick={() => {
-                            const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${event.venue!.lat},${event.venue!.lon}`;
+                            const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${event.venue!.latitude},${event.venue!.longitude}`;
                             window.open(googleMapsUrl, '_blank');
                           }}
                         >
