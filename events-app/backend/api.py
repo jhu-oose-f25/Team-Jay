@@ -20,7 +20,7 @@ try:
         ensure_bandit_state, load_linucb_state,
         build_features_v2, classic_score, linucb_score, build_explanations,
         fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
-        build_explanations_rich, 
+        build_explanations_rich, fetch_feedback_grouptype_map
     )
 
     from backend.dedupe import get_event_aliases, get_canonical_event
@@ -451,16 +451,13 @@ def list_events_mock(
 @app.get("/events", response_model=EventsResponse)
 def list_events(
     page: int = Query(1, ge=1),
-    # Cap page_size at 50 for perf (C6)
     page_size: int = Query(12, ge=1, le=50),
-    # Existing sorting modes remain
     rank_by: str = Query(
         "score",
         description="Ranking: 'score', 'date_asc', 'date_desc', 'distance', 'title_asc', 'title_desc'",
     ),
-    lat: float = Query(39.3299013, description="User latitude for distance calculation (Johns Hopkins University)"),
-    lon: float = Query(-76.6230926, description="User longitude for distance calculation (Johns Hopkins University)"),
-    # New Person C params
+    lat: float = Query(39.3299013, description="User latitude (default: Johns Hopkins University)"),
+    lon: float = Query(-76.6230926, description="User longitude (default: Johns Hopkins University)"),
     profile_id: Optional[UUID] = Query(None, description="Profile for personalization"),
     strategy: Optional[Literal["bandit", "classic"]] = Query(
         None, description="Ranking strategy (defaults to bandit if profile_id provided)"
@@ -468,23 +465,25 @@ def list_events(
     explain: bool = Query(False, description="Include explanation strings"),
 ):
     """
-    - If rank_by != 'score': old behavior (DB ordered page).
-    - If rank_by == 'score': compute score using 'classic' or 'bandit' (default picks bandit when profile_id present).
-      Re-rank in memory, then paginate.
+    - If rank_by != 'score': DB-ordered page (no re-ranking).
+    - If rank_by == 'score': pull a candidate pool, compute scores in-memory (classic or bandit), then paginate.
     """
-    # Use real database data (database is working again)
+
+    def _as_aware_utc(dt: datetime) -> datetime:
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
     logger.info(f"Fetching real events from database - page {page}, size {page_size}")
-    
     now = datetime.now(timezone.utc)
 
     with engine.connect() as conn:
-        # Total count of future events (for pagination metadata)
         total_count = conn.execute(
             text("set search_path=app,public; select count(*) from events where start_at > :now"),
             {"now": now},
         ).scalar_one()
 
-        # If not using score-based re-ranking, keep original SQL path
+        # -------------------------------
+        # Non-score ordering (DB handles it)
+        # -------------------------------
         if rank_by != "score":
             if rank_by == "date_asc":
                 order_clause = "ORDER BY e.start_at ASC"
@@ -495,7 +494,6 @@ def list_events(
             elif rank_by == "title_desc":
                 order_clause = "ORDER BY e.title DESC"
             elif rank_by == "distance":
-                # distance is a computed column; order by it last to keep deterministic
                 order_clause = "ORDER BY distance_mi NULLS LAST, e.start_at ASC"
             else:
                 order_clause = "ORDER BY e.start_at ASC"
@@ -504,13 +502,13 @@ def list_events(
             set search_path=app,public;
             SELECT e.id, e.title, e.start_at, e.end_at, e.url,
                    c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name,
+                   e.provider, e.organizer_name, e.group_type,
                    CASE
                        WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
                            CAST(6371 * acos(
-                               cos(radians(39.3299013)) * cos(radians(e.lat)) * 
-                               cos(radians(e.lon) - radians(-76.6230926)) + 
-                               sin(radians(39.3299013)) * sin(radians(e.lat))
+                               cos(radians(:lat)) * cos(radians(e.lat)) *
+                               cos(radians(e.lon) - radians(:lon)) +
+                               sin(radians(:lat)) * sin(radians(e.lat))
                            ) * 0.621371 AS DECIMAL(10,1))
                        WHEN e.city = 'Baltimore' THEN 0.5
                        WHEN e.city ILIKE '%towson%' THEN 5.2
@@ -527,7 +525,7 @@ def list_events(
             """
             rows = conn.execute(
                 text(sql),
-                {"now": now, "limit": page_size, "offset": (page - 1) * page_size},
+                {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon},
             ).mappings().all()
 
             items = [
@@ -555,34 +553,31 @@ def list_events(
                 items=items, total=total_count, page=page, page_size=page_size, total_pages=total_pages
             )
 
-        # rank_by == 'score' → re-rank in memory
-
-        # Strategy selection
+        # -------------------------------
+        # Score-based re-ranking
+        # -------------------------------
         effective_strategy = strategy or ("bandit" if profile_id else "classic")
 
-        # Pull a candidate pool (pre-pagination) then re-rank.
-        # Keep it simple but generous enough to find good items.
         candidate_limit = min(500, page_size * 10)
-
         base_sql = """
         set search_path=app,public;
         SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-               c.name AS category, e.venue_name, e.city, e.state,
-               e.provider, e.organizer_name,
-               CASE
-                   WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
-                       CAST(6371 * acos(
-                           cos(radians(39.3299013)) * cos(radians(e.lat)) * 
-                           cos(radians(e.lon) - radians(-76.6230926)) + 
-                           sin(radians(39.3299013)) * sin(radians(e.lat))
-                       ) * 0.621371 AS DECIMAL(10,1))
-                   WHEN e.city = 'Baltimore' THEN 0.5
-                   WHEN e.city ILIKE '%towson%' THEN 5.2
-                   WHEN e.city ILIKE '%columbia%' THEN 12.1
-                   WHEN e.city ILIKE '%annapolis%' THEN 25.8
-                   WHEN e.city ILIKE '%washington%' THEN 35.2
-                   ELSE 5.0
-               END AS distance_mi
+            c.name AS category, e.venue_name, e.city, e.state,
+            e.provider, e.organizer_name, e.group_type,           -- NEW
+            CASE
+                WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
+                    CAST(6371 * acos(
+                        cos(radians(39.3299013)) * cos(radians(e.lat)) * 
+                        cos(radians(e.lon) - radians(-76.6230926)) + 
+                        sin(radians(39.3299013)) * sin(radians(e.lat))
+                    ) * 0.621371 AS DECIMAL(10,1))
+                WHEN e.city = 'Baltimore' THEN 0.5
+                WHEN e.city ILIKE '%towson%' THEN 5.2
+                WHEN e.city ILIKE '%columbia%' THEN 12.1
+                WHEN e.city ILIKE '%annapolis%' THEN 25.8
+                WHEN e.city ILIKE '%washington%' THEN 35.2
+                ELSE 5.0
+            END AS distance_mi
         FROM events e
         LEFT JOIN categories c ON c.id = e.category_id
         WHERE e.start_at > :now
@@ -592,52 +587,51 @@ def list_events(
 
         rows = conn.execute(
             text(base_sql),
-            {"now": now, "limit": candidate_limit},
+            {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon},
         ).mappings().all()
 
         if not rows:
             return EventsResponse(items=[], total=0, page=page, page_size=page_size, total_pages=0)
 
-        # Build personalization inputs
-        ev_ids: List[str] = [str(r["id"]) for r in rows]  # keep UUIDs as strings
-        ev_matrix: Dict[str, Dict[str, float]] = load_event_interest_matrix(ev_ids)
+        ev_ids = [str(r["id"]) for r in rows]
+        ev_matrix = load_event_interest_matrix(ev_ids)
 
         profile_vec: Dict[str, float] = {}
         if profile_id:
-            # Ensure bandit state exists (safe no-op if already there)
             ensure_bandit_state(profile_id)
             profile_vec = load_profile_vector(profile_id)
 
-        # Optional bandit state
-        A_inv = None
-        theta = None
-        alpha = None
+        A_inv = theta = alpha = None
         if effective_strategy == "bandit" and profile_id:
             A_inv, theta, alpha = load_linucb_state(profile_id)
-        fb_interest_map: Dict[str, float] = fetch_feedback_interest_map(profile_id) if profile_id else {}
 
-        # Score and (optionally) explain
+        fb_interest_map: Dict[str, float] = fetch_feedback_interest_map(profile_id) if profile_id else {}
+        fb_grouptype_map: Dict[str, float] = fetch_feedback_grouptype_map(profile_id) if profile_id else {}
+
         scored: List[EventOut] = []
         for r in rows:
             eid = str(r["id"])
             evec = ev_matrix.get(eid, {})
-            recency = (_as_aware_utc(r["start_at"]) - now).total_seconds() / 3600.0  # hours until start (can be negative tiny)
-            distance = float(r["distance_mi"]) if r["distance_mi"] is not None else None
 
+            # classic features
+            recency_hours = (_as_aware_utc(r["start_at"]) - now).total_seconds() / 3600.0
+            distance = float(r["distance_mi"]) if r["distance_mi"] is not None else None
             fb_component = feedback_score_for_event(evec, fb_interest_map) if profile_id else 0.0
 
-            if effective_strategy == "bandit" and A_inv is not None and theta is not None and alpha is not None:
-                # inside list_events scoring loop (when strategy == "bandit")
+            if effective_strategy == "bandit" and all(v is not None for v in (A_inv, theta, alpha)):
                 feats = build_features_v2(
-                    profile_vec, evec,
+                    profile_vec,
+                    evec,
                     start_at=r["start_at"],
                     city=r["city"],
                     venue_name=r["venue_name"],
+                    group_type=r["group_type"],                  # may be None
+                    fb_grouptype_map=fb_grouptype_map,           # {} if none
                 )
                 score_val = linucb_score(A_inv, theta, alpha, feats)
             else:
                 score_val = classic_score(
-                    profile_vec, evec, recency=recency, distance=distance, feedback_component=fb_component  # ← NEW
+                    profile_vec, evec, recency=recency_hours, distance=distance, feedback_component=fb_component
                 )
 
             explanations = None
@@ -649,13 +643,11 @@ def list_events(
                     start_at=r["start_at"],
                     city=r["city"],
                     venue_name=r["venue_name"],
-                    theta=theta,                         # can be None; function handles it
-                    fb_interest_map=fb_interest_map
+                    group_type=r.get("group_type"),           # NEW
+                    theta=theta,                              # can be None
+                    fb_interest_map=fb_interest_map,
+                    fb_grouptype_map=fb_grouptype_map,        # NEW
                 )
-            else:
-                explanations = None
-
-
 
             scored.append(
                 EventOut(
@@ -676,7 +668,6 @@ def list_events(
                 )
             )
 
-        # Sort by score desc and paginate
         scored.sort(key=lambda x: x.score, reverse=True)
         start = (page - 1) * page_size
         end = start + page_size
@@ -690,6 +681,7 @@ def list_events(
             page_size=page_size,
             total_pages=total_pages,
         )
+
 
 
 # ========================================
