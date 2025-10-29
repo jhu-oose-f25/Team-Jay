@@ -100,7 +100,7 @@ export default function Home() {
             lon: -76.6219,
             rankBy: filters.rankBy,
             profileId: profileId || undefined,
-            strategy: profileId ? "bandit" : "classic",
+            strategy: "classic", // Use classic for better provider diversity
             explain: true,
           });
 
@@ -247,6 +247,8 @@ export default function Home() {
   // Reload events when filters change
   useEffect(() => {
     if (!profileLoading) {
+      // Clear events immediately to prevent showing stale data
+      setEvents([]);
       loadEvents(1);
     }
   }, [
