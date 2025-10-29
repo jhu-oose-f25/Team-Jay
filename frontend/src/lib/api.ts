@@ -75,6 +75,7 @@ export async function fetchEventsFromAPI(
     dateEnd?: string;
     categories?: string[];
     noiseLevels?: string[];
+    groupTypes?: string[];
     distanceMi?: number;
     lat?: number;
     lon?: number;
@@ -101,6 +102,9 @@ export async function fetchEventsFromAPI(
     }
     if (filters?.noiseLevels && filters.noiseLevels.length > 0) {
       params.append("noise_levels", filters.noiseLevels.join(","));
+    }
+    if (filters?.groupTypes && filters.groupTypes.length > 0) {
+      params.append("group_types", filters.groupTypes.join(","));
     }
     if (filters?.distanceMi) {
       params.append("distance_mi", filters.distanceMi.toString());

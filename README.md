@@ -6,7 +6,6 @@ A full-stack events discovery platform for Baltimore with AI-powered personalize
 
 ---
 
-
 ### Prerequisites
 
 - Python 3.8+
@@ -39,10 +38,12 @@ chmod +x start-fullstack.sh
 ### **Iteration 1 — Core Feed**
 
 **User Stories:**
+
 - ✅ Browse events from real data sources
 - ✅ Filter events by date, category, and distance
 
 **Testable Features:**
+
 - Event feed displays 100+ events from Ticketmaster
 - Date filters: Today, This Weekend, Next 7 Days
 - Category filter: Music, Arts, Sports, Theatre, etc.
@@ -54,11 +55,13 @@ chmod +x start-fullstack.sh
 ### **Iteration 2 — Personalization**
 
 **User Stories:**
+
 - ✅ Indicate interests to get matched with accurate events
 - ✅ Get personalized recommendations based on preferences
 - ✅ See explanations for why events are recommended
 
 **Testable Features:**
+
 - Interest picker modal on first visit (6 categories with weight sliders)
 - Personalized event feed changes based on selected interests
 - "Why recommended?" explanations on event cards
@@ -69,45 +72,24 @@ chmod +x start-fullstack.sh
 ### **Iteration 3 — Multi-Source & Advanced Filtering**
 
 **User Stories:**
+
 - ✅ Provide feedback on events to improve recommendations
 - ✅ Source events from diverse sources (APIs + scraping)
 - ✅ Search events by keyword or location
 - ✅ Filter by anticipated noise level
 
 **Testable Features:**
-- **Feedback System:** Rate events 1-5 stars, recommendations improve over time
-- **Multi-Source Events:** Ticketmaster, JHU Events, Baltimore City (150+ total events)
+- **Multi-Source Events:** Ticketmaster and JHU Events (different sources)
 - **Smart Categories:** JHU music events show as "Music", film screenings as "Film" (AI-classified)
-- **Keyword Search:** Search bar finds events by title/description
+- **Keyword Search:** Search bar finds events by description
 - **Location Search:** Find events within a radius
 - **Multi-Category Filter:** Select multiple categories at once (e.g., Music + Arts)
 - **Noise Level Filter:** Filter by quiet/medium/loud events
-- **Event Map:** Interactive map view shows event locations
+- **Group Level Filter:** Filter by small group/large group etc
 
 
 
-## 🛠️ Current Features
 
-### For Users
-
-- **Personalized Recommendations** - AI suggests events based on your interests
-- **Interest Profiles** - Select & weight preferences across 12 categories
-- **Feedback System** - Rate events with (1-5 stars)
-- **Adaptive Learning** - Recommendations improve as you rate more events
-- **Smart Explanations** - See why each event was recommended
-- **Multi-Category Filtering** - Select multiple categories at once
-- **Noise Level Filtering** - Filter by quiet, medium, or loud events
-- **Location Search** - Find events near you with distance filters
-- **Keyword Search** - Search by event name or description
-
-### For Administrators
-
-- **Multi-Source Ingestion** - Ticketmaster API, JHU Events, Baltimore City
-- **LLM Classification** - Auto-categorize events using Ollama/OpenAI
-- **Provenance Tracking** - Track event sources and update times
-- **Ingestion Monitoring** - View ingestion job status and metrics
-
----
 
 ## 🔌 API Endpoints
 
@@ -136,7 +118,6 @@ chmod +x start-fullstack.sh
 
 **Full API Docs:** http://localhost:8000/docs
 
-
 ## 💡 How It Works
 
 1. **Profile Creation** → Auto-created on first visit, stored in localStorage
@@ -146,5 +127,3 @@ chmod +x start-fullstack.sh
 5. **Rate Events** → Thumbs up/down or 1-5 stars
 6. **Learning Updates** → Algorithm updates interests & bandit state
 7. **Better Recommendations** → Future events ranked based on feedback
-
-

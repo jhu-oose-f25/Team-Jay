@@ -465,6 +465,7 @@ def list_events(
     explain: bool = Query(False, description="Include explanation strings"),
     categories: Optional[str] = Query(None, description="Filter by categories (comma-separated, e.g., 'Music,Arts,Tech')"),
     noise_levels: Optional[str] = Query(None, description="Filter by noise levels (comma-separated, e.g., 'quiet,medium')"),
+    group_types: Optional[str] = Query(None, description="Filter by group types (comma-separated, e.g., 'big_group,family')"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -486,6 +487,10 @@ def list_events(
     noise_level_list = []
     if noise_levels:
         noise_level_list = [nl.strip().lower() for nl in noise_levels.split(',') if nl.strip()]
+    
+    group_type_list = []
+    if group_types:
+        group_type_list = [gt.strip().lower() for gt in group_types.split(',') if gt.strip()]
 
     with engine.connect() as conn:
         # Build total count query with optional category and noise level filters
@@ -509,6 +514,15 @@ def list_events(
             where_conditions.append(f"({noise_conditions})")
             for i, nl in enumerate(noise_level_list):
                 count_params[f"noise{i}"] = nl
+        
+        if group_type_list:
+            # Build OR conditions for multiple group types
+            group_conditions = " OR ".join([
+                f"e.group_type = :group{i}" for i in range(len(group_type_list))
+            ])
+            where_conditions.append(f"({group_conditions})")
+            for i, gt in enumerate(group_type_list):
+                count_params[f"group{i}"] = gt
         
         # Build final count SQL
         if category_list:
@@ -568,6 +582,14 @@ def list_events(
                 filters.append(f"({noise_conditions})")
                 for i, nl in enumerate(noise_level_list):
                     params[f"noise{i}"] = nl
+            
+            if group_type_list:
+                group_conditions = " OR ".join([
+                    f"e.group_type = :group{i}" for i in range(len(group_type_list))
+                ])
+                filters.append(f"({group_conditions})")
+                for i, gt in enumerate(group_type_list):
+                    params[f"group{i}"] = gt
             
             filter_clause = ""
             if filters:
@@ -657,6 +679,14 @@ def list_events(
             score_filters.append(f"({noise_conditions})")
             for i, nl in enumerate(noise_level_list):
                 base_params[f"noise{i}"] = nl
+        
+        if group_type_list:
+            group_conditions = " OR ".join([
+                f"e.group_type = :group{i}" for i in range(len(group_type_list))
+            ])
+            score_filters.append(f"({group_conditions})")
+            for i, gt in enumerate(group_type_list):
+                base_params[f"group{i}"] = gt
         
         filter_clause = ""
         if score_filters:
