@@ -38,6 +38,8 @@ NEIGHBORHOODS = [
 
 TIME_BUCKETS = ["morning", "afternoon", "evening", "late"]  # 6–12, 12–17, 17–22, 22–6
 
+GROUP_TYPES = ["big_group", "small_group", "family", "date_night", "solo"]
+
 
 # ============================================================
 # Small helpers (distance / neighborhood / time-of-day)
@@ -243,6 +245,28 @@ def load_linucb_state(profile_id: UUID):
     alpha = float(os.getenv("LINUCB_ALPHA", "0.3"))
     return A_inv, theta, alpha
 
+def fetch_feedback_grouptype_map(profile_id: UUID) -> Dict[str, float]:
+    """
+    Aggregate feedback per group_type, normalized to [-1,1].
+    Returns {group_type -> avg_delta} for this user.
+    Uses same delta = (rating - 3)/2 convention.
+    """
+    rows = run_sql(
+        text(
+            """
+            set search_path=app,public;
+            select e.group_type, avg( (f.rating - 3)::float / 2.0 ) as delta
+            from feedback f
+            join events e on e.id = f.event_id
+            where f.profile_id = :pid
+              and e.group_type is not null
+            group by e.group_type
+            """
+        ),
+        {"pid": profile_id},
+    ).mappings().all()
+    return {r["group_type"]: float(r["delta"]) for r in rows if r["group_type"] is not None}
+
 
 # ============================================================
 # Feature builders & scorers
@@ -294,57 +318,74 @@ def build_features_v2(
     start_at: datetime,
     city: str | None,
     venue_name: str | None,
+    group_type: str | None = None,                    # NEW
+    fb_grouptype_map: Dict[str, float] | None = None  # NEW (optional)
 ) -> List[float]:
     """
     Contextual feature layout:
-      [0:6)  interest overlaps (6)
-      [6]    recency (sooner higher, ~72h scale)     (1)
-      [7]    distance continuous transform           (1)
-      [8:11) distance buckets (near<2, mid<10, far)  (3)
-      [11:15) time-of-day buckets one-hot            (4)
-      [15]   weekend (Sat/Sun)                        (1)
-      [16:...] neighborhood one-hot (len(NEIGHBORHOODS))
-    Total dim = 6 + 1 + 1 + 3 + 4 + 1 + len(NEIGHBORHOODS)
+      [0:6)   interest overlaps (6)
+      [6]     recency (1)
+      [7]     distance continuous (1)
+      [8:11)  distance buckets (3)
+      [11:15) time-of-day one-hot (4)
+      [15]    weekend (1)
+      [16:..] neighborhoods one-hot (len(NEIGHBORHOODS))
+      [..]    group-type one-hot (len(GROUP_TYPES)=5)           # NEW
+      [..]    group-type preference scalar in [-1,1] (1)        # NEW (optional)
     """
     # 1) Interest overlaps
     feats = [profile_vec.get(s, 0.0) * event_vec.get(s, 0.0) for s in INTEREST_ORDER]
 
-    # 2) Recency (hours until -> (0,1])
+    # 2) Recency
     now = datetime.now(timezone.utc)
     dt = start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc)
     recency_hours = (dt - now).total_seconds() / 3600.0
-    rec = 1.0 / (1.0 + max(recency_hours, 0.0) / 72.0)
-    feats.append(rec)
+    feats.append(1.0 / (1.0 + max(recency_hours, 0.0) / 72.0))
 
-    # 3) Distance continuous
+    # 3) Distance (continuous)
     dist_mi = _distance_miles(city, venue_name)
-    dist_cont = 1.0 / (1.0 + dist_mi / 10.0)
-    feats.append(dist_cont)
+    feats.append(1.0 / (1.0 + dist_mi / 10.0))
 
     # 4) Distance buckets
-    near = 1.0 if dist_mi < 2.0 else 0.0
-    mid = 1.0 if 2.0 <= dist_mi < 10.0 else 0.0
-    far = 1.0 if dist_mi >= 10.0 else 0.0
-    feats += [near, mid, far]
+    feats += [
+        1.0 if dist_mi < 2.0 else 0.0,             # near
+        1.0 if 2.0 <= dist_mi < 10.0 else 0.0,     # mid
+        1.0 if dist_mi >= 10.0 else 0.0,           # far
+    ]
 
-    # 5) Time-of-day buckets
+    # 5) Time-of-day one-hot
     tb = _time_bucket(dt)
     feats += [1.0 if tb == x else 0.0 for x in TIME_BUCKETS]
 
     # 6) Weekend
-    weekend = 1.0 if dt.weekday() >= 5 else 0.0
-    feats.append(weekend)
+    feats.append(1.0 if dt.weekday() >= 5 else 0.0)
 
-    # 7) Neighborhood buckets
+    # 7) Neighborhood one-hot
     nb = _to_neighborhood(city, venue_name)
     feats += [1.0 if (nb == n) else 0.0 for n in NEIGHBORHOODS]
+
+    # 8) Group-type one-hot  (NEW)
+    gt = (group_type or "").lower()
+    feats += [1.0 if gt == g else 0.0 for g in GROUP_TYPES]
+
+    # 9) Group-type preference scalar (NEW, from feedback)
+    if fb_grouptype_map is not None and gt in GROUP_TYPES:
+        # delta is in [-1,1]; leave it as-is so the model can push up/down
+        feats.append(float(fb_grouptype_map.get(gt, 0.0)))
+    else:
+        feats.append(0.0)
 
     return feats
 
 
+
 def feature_dim() -> int:
-    """Current contextual feature dimension."""
-    return 6 + 1 + 1 + 3 + 4 + 1 + len(NEIGHBORHOODS)
+    # base: 6 + 1 + 1 + 3 + 4 + 1 + len(NEIGHBORHOODS) = 16 + len(NEIGHBORHOODS)
+    base = 16 + len(NEIGHBORHOODS)
+    group_one_hot = len(GROUP_TYPES)        # = 5
+    group_pref = 1                          # set to 0 if you skip the scalar
+    return base + group_one_hot + group_pref
+
 
 
 def linucb_score(A_inv, theta, alpha: float, feats: List[float]) -> float:
@@ -458,24 +499,56 @@ def classic_score(
 EXPLAIN_TOP_K = int(os.getenv("EXPLAIN_TOP_K", "3"))
 
 # Map the indices of build_features_v2() to labels
-def feature_labels_for_v2(start_at, city, venue_name) -> list[str]:
+# bandit.py
+
+def feature_labels_for_v2(
+    start_at: datetime,
+    city: str | None,
+    venue_name: str | None,
+) -> list[str]:
+    """
+    Labels must align exactly with build_features_v2() layout:
+      [0:6)   interest overlaps (6)
+      [6]     recency (1)
+      [7]     distance continuous (1)
+      [8:11)  distance buckets (3)
+      [11:15) time-of-day one-hot (4)
+      [15]    weekend (1)
+      [16:..] neighborhoods one-hot (len(NEIGHBORHOODS))
+      [..]    group-type one-hot (len(GROUP_TYPES))
+      [..]    group-type preference scalar (1)
+    """
     labels: list[str] = []
-    # [0:6) interest overlaps
+
+    # [0:6) interests
     labels += [f"Interest match: {s.title()}" for s in INTEREST_ORDER]
+
     # [6] recency
     labels.append("Soon (time proximity)")
+
     # [7] distance continuous
     labels.append("Close by (distance)")
-    # [8:11) near, mid, far
+
+    # [8:11) distance buckets
     labels += ["Near (<2mi)", "Mid (2–10mi)", "Far (≥10mi)"]
-    # [11:15) time-of-day
-    tb = _time_bucket(start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc))
-    labels += [f"{name.title()} event" for name in TIME_BUCKETS]  # one-hot
+
+    # [11:15) time-of-day one-hot
+    labels += [f"{name.title()} event" for name in TIME_BUCKETS]  # morning/afternoon/evening/late
+
     # [15] weekend
     labels.append("Weekend")
-    # [16..] neighborhoods
+
+    # [16:..] neighborhoods
     labels += [f"In {n.title()}" for n in NEIGHBORHOODS]
+
+    # group-type one-hot
+    labels += [f"Group: {g.replace('_', ' ').title()}" for g in GROUP_TYPES]
+
+    # group-type scalar prior
+    labels.append("Prefers this group type (prior)")
+
     return labels
+
 
 def _fmt_neighborhood(city: str | None, venue_name: str | None) -> str | None:
     nb = _to_neighborhood(city, venue_name)
@@ -489,29 +562,30 @@ def build_explanations_rich(
     start_at,
     city: str | None,
     venue_name: str | None,
-    theta=None,                    # optional: learned weights from LinUCB
+    group_type: str | None = None,                     # NEW
+    theta=None,
     fb_interest_map: dict[str, float] | None = None,
+    fb_grouptype_map: dict[str, float] | None = None,  # NEW
 ) -> list[str]:
     reasons: list[str] = []
 
-    # (A) Interest reasons — keep your existing behavior but slightly richer
+    # (A) Interest-based reasons (unchanged)
     contribs = []
     for slug, e_w in event_vec.items():
         u_w = profile_vec.get(slug, 0.0)
         c = e_w * u_w
-        if c > 0.08:  # a bit more permissive than 0.15
+        if c > 0.08:
             contribs.append((slug, c))
     contribs.sort(key=lambda x: x[1], reverse=True)
     if contribs:
         top_slugs = [s for s, _ in contribs[:2]]
         reasons.append("Matches: " + ", ".join(s.title() for s in top_slugs))
 
-    # (B) Context reasons (neighborhood / distance / time / recency / weekend)
+    # (B) Contextual reasons (unchanged)
     nb_name = _fmt_neighborhood(city, venue_name)
     if nb_name:
         reasons.append(f"In {nb_name}")
 
-    # recency buckets (using the same 72h half-life intuition)
     now = datetime.now(timezone.utc)
     dt = start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc)
     hrs = (dt - now).total_seconds() / 3600.0
@@ -522,11 +596,9 @@ def build_explanations_rich(
     elif hrs <= 72:
         reasons.append("Soon (≤3 days)")
 
-    # time of day
     tb = _time_bucket(dt)
     reasons.append(f"Good for {tb}")
 
-    # distance (simple)
     miles = _distance_miles(city, venue_name)
     if miles < 2:
         reasons.append("Near you")
@@ -535,40 +607,45 @@ def build_explanations_rich(
     else:
         reasons.append("Worth the trek")
 
-    # weekend flag
     if dt.weekday() >= 5:
         reasons.append("Weekend plan")
 
-    # (C) Feedback-based reason
+    # (C) Feedback on interests (unchanged)
     if fb_interest_map:
-        pos_hits = [
-            slug for slug, e_w in event_vec.items()
-            if e_w > 0.2 and fb_interest_map.get(slug, 0.0) > 0.25
-        ]
+        pos_hits = [slug for slug, e_w in event_vec.items()
+                    if e_w > 0.2 and fb_interest_map.get(slug, 0.0) > 0.25]
         if pos_hits:
             reasons.append("You liked similar events")
 
-    # (D) (Optional) Model-driven top features: surface what theta likes for this user
-    #     This uses theta dot x (without UCB bonus) as a rough attribution.
+    # (D) Model-driven attribution — NOW includes group-type one-hots + scalar prior
     if theta is not None:
-        feats = build_features_v2(profile_vec, event_vec, start_at=start_at, city=city, venue_name=venue_name)
-        labels = feature_labels_for_v2(start_at, city, venue_name)
-        # compute per-feature contribution (theta * x) and take top positives
-        contrib = [(labels[i], float(theta[i, 0] * feats[i])) for i in range(min(len(feats), theta.shape[0]))]
+        feats = build_features_v2(
+            profile_vec,
+            event_vec,
+            start_at=dt,
+            city=city,
+            venue_name=venue_name,
+            group_type=group_type,                     # include group-type
+            fb_grouptype_map=fb_grouptype_map,         # include scalar prior
+        )
+        labels = feature_labels_for_v2(dt, city, venue_name)
+
+        # Guard against any length mismatches
+        n = min(len(feats), getattr(theta, "shape", (0, 0))[0], len(labels))
+        contrib = [(labels[i], float(theta[i, 0] * feats[i])) for i in range(n)]
         contrib.sort(key=lambda t: t[1], reverse=True)
+
         top = [name for name, val in contrib if val > 0][:EXPLAIN_TOP_K]
-        # keep only *contextual* labels (not the generic "Interest match" again) to avoid redundancy
+        # keep contextual + group-type labels; only filter out the generic interest lines
         contextual = [name for name in top if not name.startswith("Interest match")]
         if contextual:
             reasons.append("Learns you prefer: " + " · ".join(contextual))
 
-    # Deduplicate while preserving order
-    seen = set()
-    out = []
+    # Dedup
+    seen, out = set(), []
     for r in reasons:
         if r not in seen:
-            out.append(r)
-            seen.add(r)
+            out.append(r); seen.add(r)
     return out
 
 
@@ -677,10 +754,16 @@ def update_user_interests_from_feedback(
             )
 
 
-def update_bandit_state_from_feedback(profile_id: UUID, event_id: UUID, rating: int) -> None:
+def update_bandit_state_from_feedback(
+    profile_id: UUID,
+    event_id: UUID,
+    rating: int,
+) -> None:
     """
-    Update LinUCB state using contextual features (v2).
-    Pads A/B automatically if feature_dim grew since initialization.
+    Update LinUCB state using contextual features (v2), now including:
+      - group_type one-hot
+      - scalar prior from feedback on group_type ([-1,1])
+    Pads A/B automatically if feature_dim() has grown.
     """
     ensure_bandit_state(profile_id)
 
@@ -691,9 +774,10 @@ def update_bandit_state_from_feedback(profile_id: UUID, event_id: UUID, rating: 
     if not row:
         return
 
+    # Handle either raw arrays or {"matrix": ...} / {"vector": ...}
     A_list, B_list = _extract_A_B(row["a"], row["b"])
 
-    # Migrate if needed
+    # Migrate if feature dimension changed
     tgt = feature_dim()
     if len(B_list) != tgt:
         A_list, B_list = _pad_state(A_list, B_list, tgt)
@@ -701,14 +785,14 @@ def update_bandit_state_from_feedback(profile_id: UUID, event_id: UUID, rating: 
     A = np.array(A_list, dtype=float)
     B = np.array(B_list, dtype=float)
 
-    # Build features for this event
+    # Load minimal event context (now includes group_type)
     ev = run_sql(
         text(
             """
             set search_path=app,public;
-            select e.start_at, e.city, e.venue_name
+            select e.start_at, e.city, e.venue_name, e.group_type
             from events e
-            where e.id=:eid
+            where e.id = :eid
             """
         ),
         {"eid": event_id},
@@ -716,8 +800,10 @@ def update_bandit_state_from_feedback(profile_id: UUID, event_id: UUID, rating: 
     if not ev:
         return
 
+    # Build features with new group-type signals
     profile_vec = load_profile_vector(profile_id)
     ev_vec = load_event_interest_matrix([event_id]).get(str(event_id), {})
+    fb_grouptype_map = fetch_feedback_grouptype_map(profile_id)
 
     feats = build_features_v2(
         profile_vec,
@@ -725,12 +811,15 @@ def update_bandit_state_from_feedback(profile_id: UUID, event_id: UUID, rating: 
         start_at=ev["start_at"],
         city=ev["city"],
         venue_name=ev["venue_name"],
+        group_type=ev["group_type"],
+        fb_grouptype_map=fb_grouptype_map,
     )
     f = np.array(feats, dtype=float).reshape(-1, 1)
 
     # Reward in [0,1]
     reward = (rating - 1) / 4.0
 
+    # LinUCB update
     A_new = A + f @ f.T
     B_new = B + (reward * f.flatten())
 
@@ -739,12 +828,13 @@ def update_bandit_state_from_feedback(profile_id: UUID, event_id: UUID, rating: 
             """
             set search_path=app,public;
             update bandit_state
-            set dim=:dim, A=:A, B=:B, updated_at=now()
-            where profile_id=:pid
+            set dim = :dim, A = :A, B = :B, updated_at = now()
+            where profile_id = :pid
             """
         ),
         {"dim": tgt, "A": json.dumps(A_new.tolist()), "B": json.dumps(B_new.tolist()), "pid": profile_id},
     )
+
 
 
 def process_feedback_learning(
