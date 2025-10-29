@@ -1,5 +1,5 @@
 import os
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import CursorResult, Engine
@@ -23,7 +23,7 @@ engine: Engine = create_engine(
 )
 
 
-def run_sql(query: Any, params: Mapping[str, Any] | None = None) -> CursorResult[Any]:
+def run_sql(query: Any, params: Optional[Mapping[str, Any]] = None) -> CursorResult[Any]:
     """
     Execute SQL with automatic transaction handling.
 
