@@ -21,12 +21,14 @@ import { Filter, X } from "lucide-react";
 import { Category } from "@/types/event";
 
 export type NoiseLevel = "quiet" | "medium" | "loud";
+export type GroupType = "big_group" | "small_group" | "family" | "date_night" | "solo";
 
 export interface FilterBarProps {
   value: {
     datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
     categories?: Category[];
     noiseLevels?: NoiseLevel[];
+    groupTypes?: GroupType[];
     distance?: 5 | 10 | 25 | 50 | undefined;
     rankBy?:
       | "score"
@@ -65,26 +67,64 @@ const categories: Category[] = [
 const noiseLevels: {
   value: NoiseLevel;
   label: string;
-
+  
   description: string;
 }[] = [
   {
     value: "quiet",
     label: "Quiet",
-
+    
     description: "Libraries, lectures, film screenings",
   },
   {
     value: "medium",
     label: "Medium",
-
+    
     description: "Theatre, cafes, networking events",
   },
   {
     value: "loud",
     label: "Loud",
-
+    
     description: "Concerts, sports, festivals",
+  },
+];
+
+const groupTypes: {
+  value: GroupType;
+  label: string;
+  emoji: string;
+  description: string;
+}[] = [
+  {
+    value: "big_group",
+    label: "Big Group",
+    emoji: "👥",
+    description: "Festivals, parades, large gatherings",
+  },
+  {
+    value: "small_group",
+    label: "Small Group",
+    emoji: "👫",
+    description: "Workshops, classes, meetups",
+  },
+  {
+    value: "family",
+    label: "Family",
+    emoji: "👨‍👩‍👧‍👦",
+    description: "Family-friendly, kids events",
+  },
+  {
+    value: "date_night",
+    label: "Date Night",
+    emoji: "💑",
+    description: "Romantic events for couples",
+  },
+  {
+    value: "solo",
+    label: "Solo",
+    emoji: "🙋",
+    description: "Solo-friendly, exhibitions",
   },
 ];
 
@@ -190,6 +230,7 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [isNoiseLevelOpen, setIsNoiseLevelOpen] = useState(false);
+  const [isGroupTypeOpen, setIsGroupTypeOpen] = useState(false);
 
   const handleDateChange = (datePreset: string) => {
     onChange?.({
@@ -214,6 +255,14 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     onChange?.({ ...value, noiseLevels: newNoiseLevels });
   };
 
+  const handleGroupTypeToggle = (groupType: GroupType) => {
+    const currentGroupTypes = value.groupTypes || [];
+    const newGroupTypes = currentGroupTypes.includes(groupType)
+      ? currentGroupTypes.filter((g) => g !== groupType)
+      : [...currentGroupTypes, groupType];
+    onChange?.({ ...value, groupTypes: newGroupTypes });
+  };
+
   const handleDistanceChange = (distance: string) => {
     const distanceValue =
       distance === "undefined"
@@ -229,6 +278,7 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
   const activeFiltersCount =
     (value.categories?.length || 0) +
     (value.noiseLevels?.length || 0) +
+    (value.groupTypes?.length || 0) +
     (value.datePreset && value.datePreset !== "All" ? 1 : 0) +
     (value.distance ? 1 : 0) +
     (value.rankBy && value.rankBy !== "score" ? 1 : 0);
@@ -463,6 +513,57 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                             <div>{level.label}</div>
                             <div className="text-xs text-[var(--muted)] font-normal">
                               {level.description}
+                            </div>
+                          </div>
+                        </div>
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* Group Type */}
+          <div>
+            <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
+              Group Type
+            </label>
+            <Popover open={isGroupTypeOpen} onOpenChange={setIsGroupTypeOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="outline" className="w-full justify-between">
+                  {value.groupTypes?.length
+                    ? `${value.groupTypes.length} selected`
+                    : "All group types"}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-80">
+                <div className="space-y-2">
+                  {groupTypes.map((type) => (
+                    <div
+                      key={type.value}
+                      className="flex items-center space-x-2 p-2 rounded-md hover:bg-[var(--muted)]/5 cursor-pointer"
+                      onClick={() => handleGroupTypeToggle(type.value)}
+                    >
+                      <Checkbox
+                        id={type.value}
+                        checked={
+                          value.groupTypes?.includes(type.value) || false
+                        }
+                        onCheckedChange={() =>
+                          handleGroupTypeToggle(type.value)
+                        }
+                      />
+                      <label
+                        htmlFor={type.value}
+                        className="flex-1 text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-lg">{type.emoji}</span>
+                          <div>
+                            <div>{type.label}</div>
+                            <div className="text-xs text-[var(--muted)] font-normal">
+                              {type.description}
                             </div>
                           </div>
                         </div>
