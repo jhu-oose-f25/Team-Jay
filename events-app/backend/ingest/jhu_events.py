@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlparse
 import uuid
 
 from backend.ingest.base import BaseIngestJob, IngestJobParams, IngestResult, logger
-from backend.classify import classify_event_category
+from backend.classify import classify_event_category, classify_event_noise_level
 
 
 class JHUEventsIngestJob(BaseIngestJob):
@@ -661,6 +661,13 @@ class JHUEventsIngestJob(BaseIngestJob):
             category, category_confidence, category_model = classify_event_category({
                 'title': raw_event['title'],
                 'description': raw_event['description']
+            })
+            
+            # Use LLM to classify the noise level
+            noise_level, noise_confidence, noise_model = classify_event_noise_level({
+                'title': raw_event['title'],
+                'description': raw_event['description'],
+                'category': category
             })
             
             normalized = {
