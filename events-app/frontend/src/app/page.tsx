@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { EventGrid } from "@/components/event-grid";
-import { FilterBar } from "@/components/filter-bar";
+import { FilterBar, NoiseLevel, GroupType } from "@/components/filter-bar";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { fetchEventsFromAPI } from "@/lib/api";
@@ -29,6 +29,8 @@ export default function Home() {
   const [filters, setFilters] = useState<{
     datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
     categories?: Category[];
+    noiseLevels?: NoiseLevel[];
+    groupTypes?: GroupType[];
     distance?: 5 | 10 | 25 | 50 | undefined;
     rankBy?:
       | "score"
@@ -40,6 +42,8 @@ export default function Home() {
   }>({
     datePreset: "All",
     categories: [],
+    noiseLevels: [],
+    groupTypes: [],
     distance: undefined,
     rankBy: "score",
   });
@@ -96,6 +100,7 @@ export default function Home() {
             dateEnd: dateFilters.end,
             categories: filters.categories, // Pass all selected categories
             noiseLevels: filters.noiseLevels, // Pass noise level preferences
+            groupTypes: filters.groupTypes, // Pass group type preferences
             distanceMi: filters.distance,
             lat: 39.3302, // JHU coordinates
             lon: -76.6219,
