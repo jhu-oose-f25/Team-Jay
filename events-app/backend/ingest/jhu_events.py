@@ -13,6 +13,7 @@ from urllib.parse import urljoin, urlparse
 import uuid
 
 from backend.ingest.base import BaseIngestJob, IngestJobParams, IngestResult, logger
+from backend.classify import classify_event_category
 
 
 class JHUEventsIngestJob(BaseIngestJob):
@@ -656,6 +657,12 @@ class JHUEventsIngestJob(BaseIngestJob):
             lon_diff = abs(longitude - baltimore_lon)
             distance = math.sqrt(lat_diff**2 + lon_diff**2) * 69  # Rough miles
             
+            # Use LLM to classify the event category
+            category, category_confidence, category_model = classify_event_category({
+                'title': raw_event['title'],
+                'description': raw_event['description']
+            })
+            
             normalized = {
                 'source': self.get_source_name(),
                 'external_id': raw_event['id'],
@@ -672,7 +679,7 @@ class JHUEventsIngestJob(BaseIngestJob):
                 'latitude': latitude,
                 'longitude': longitude,
                 'distance_mi': round(distance, 2),
-                'category': 'Academic',
+                'category': category,  # Now using LLM classification!
                 'subcategory': 'University Event',
                 'price_min': 0.0,  # Most JHU events are free
                 'price_max': 0.0,
