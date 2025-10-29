@@ -65,25 +65,25 @@ const categories: Category[] = [
 const noiseLevels: {
   value: NoiseLevel;
   label: string;
-  emoji: string;
+
   description: string;
 }[] = [
   {
     value: "quiet",
     label: "Quiet",
-    emoji: "🔇",
+
     description: "Libraries, lectures, film screenings",
   },
   {
     value: "medium",
     label: "Medium",
-    emoji: "🔉",
+
     description: "Theatre, cafes, networking events",
   },
   {
     value: "loud",
     label: "Loud",
-    emoji: "🔊",
+
     description: "Concerts, sports, festivals",
   },
 ];
@@ -447,15 +447,18 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                     >
                       <Checkbox
                         id={level.value}
-                        checked={value.noiseLevels?.includes(level.value) || false}
-                        onCheckedChange={() => handleNoiseLevelToggle(level.value)}
+                        checked={
+                          value.noiseLevels?.includes(level.value) || false
+                        }
+                        onCheckedChange={() =>
+                          handleNoiseLevelToggle(level.value)
+                        }
                       />
                       <label
                         htmlFor={level.value}
                         className="flex-1 text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer"
                       >
                         <div className="flex items-center gap-2">
-                          <span className="text-lg">{level.emoji}</span>
                           <div>
                             <div>{level.label}</div>
                             <div className="text-xs text-[var(--muted)] font-normal">
