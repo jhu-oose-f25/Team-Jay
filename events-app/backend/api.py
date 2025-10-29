@@ -596,7 +596,9 @@ def list_events(
         # -------------------------------
         effective_strategy = strategy or ("bandit" if profile_id else "classic")
 
-        candidate_limit = min(500, page_size * 10)
+        # Increase candidate pool to ensure diverse provider representation
+        # Pull more events to avoid Ticketmaster dominating early dates
+        candidate_limit = min(500, max(200, page_size * 10))
         
         # Build category filter for multiple categories (partial match)
         category_filter = ""
@@ -628,7 +630,7 @@ def list_events(
         FROM events e
         LEFT JOIN categories c ON c.id = e.category_id
         WHERE e.start_at > :now {category_filter}
-        ORDER BY e.start_at ASC
+        ORDER BY e.start_at ASC, e.provider ASC
         LIMIT :limit
         """
 
