@@ -6,7 +6,6 @@ A full-stack events discovery platform for Baltimore with AI-powered personalize
 
 ---
 
-## 🚀 Quick Start
 
 ### Prerequisites
 
@@ -37,86 +36,63 @@ chmod +x start-fullstack.sh
 
 ## 📋 Development by Iteration
 
-### **Iteration 1 — Core Feed (Baseline Event Discovery)**
+### **Iteration 1 — Core Feed**
 
-**Goal:** Deliver a working feed of events that users can browse and filter.
+**User Stories:**
+- ✅ Browse events from real data sources
+- ✅ Filter events by date, category, and distance
 
-**Features Added:**
-- Database schema for Event, Venue, Organizer, Category
-- Event ingestion from Ticketmaster API
-- Filtering by date, category, and distance
-- Basic ranking by recency/popularity
-- Frontend event list with filter controls
-- Event cards with title, date/time, venue, category tags
-- Pagination support
-- ~100 seeded events from real data source
-
----
-
-### **Iteration 2 — Interests & Personalization**
-
-**Goal:** Let users express interests and generate a tailored feed.
-
-**Features Added:**
-- Profile system with anonymous profile creation
-- Interest taxonomy (Music, Arts, Tech, Social, Volunteering, Outdoors)
-- User interest preferences with weights (0.0-1.0)
-- Event-interest mapping and backfill
-- Personalized ranking pipeline (interest overlap + recency)
-- LinUCB Bandit algorithm for adaptive recommendations
-- Feed explanations ("Recommended because it matches your interest in Music")
-- Interest picker UI component
-- Profile state management with localStorage
+**Testable Features:**
+- Event feed displays 100+ events from Ticketmaster
+- Date filters: Today, This Weekend, Next 7 Days
+- Category filter: Music, Arts, Sports, Theatre, etc.
+- Distance filter: 5, 10, 25, 50 miles
+- Pagination ("Load More" button)
 
 ---
 
-### **Iteration 3 — Feedback Loop & Multi-Source Ingestion**
+### **Iteration 2 — Personalization**
 
-**Goal:** Close the feedback loop and expand event catalog coverage.
+**User Stories:**
+- ✅ Indicate interests to get matched with accurate events
+- ✅ Get personalized recommendations based on preferences
+- ✅ See explanations for why events are recommended
 
-**Features Added:**
-
-**Feedback System:**
-- Feedback API (POST/GET /feedback)
-- Rating system (1-5 stars, thumbs up/down)
-- Online learning: user interests update based on feedback
-- LinUCB bandit state updates on feedback
-- Feedback widget UI component
-- Improved ranking with feedback signals
-
-**Multi-Source Ingestion:**
-- Ingestion framework with BaseIngestJob interface
-- Additional data sources: JHU Events, Baltimore City scraper
-- HTML scraping with BeautifulSoup
-- LLM-based category classification for events
-- Noise level classification (quiet/medium/loud)
-- Event deduplication using trigram similarity
-- Canonical event mapping with provenance tracking
-- Ingestion job tracking and logging
-
-**Search & Discovery:**
-- Keyword search with trigram similarity (pg_trgm)
-- Location-based search with PostGIS
-- Combined filters (keyword + location + date)
-- Geospatial queries within radius
-- Admin endpoints for ingestion status
-
-**Additional Features:**
-- Multi-category filtering (comma-separated)
-- Noise level filtering for accessibility
-- Address mapping and actual venue locations
-- Interactive map view for events
-- Provider diversity improvements (Classic strategy default)
-- Expanded candidate pool for better provider mix
+**Testable Features:**
+- Interest picker modal on first visit (6 categories with weight sliders)
+- Personalized event feed changes based on selected interests
+- "Why recommended?" explanations on event cards
+- Profile persists across browser sessions
 
 ---
+
+### **Iteration 3 — Multi-Source & Advanced Filtering**
+
+**User Stories:**
+- ✅ Provide feedback on events to improve recommendations
+- ✅ Source events from diverse sources (APIs + scraping)
+- ✅ Search events by keyword or location
+- ✅ Filter by anticipated noise level
+
+**Testable Features:**
+- **Feedback System:** Rate events 1-5 stars, recommendations improve over time
+- **Multi-Source Events:** Ticketmaster, JHU Events, Baltimore City (150+ total events)
+- **Smart Categories:** JHU music events show as "Music", film screenings as "Film" (AI-classified)
+- **Keyword Search:** Search bar finds events by title/description
+- **Location Search:** Find events within a radius
+- **Multi-Category Filter:** Select multiple categories at once (e.g., Music + Arts)
+- **Noise Level Filter:** Filter by quiet/medium/loud events
+- **Event Map:** Interactive map view shows event locations
+
+
 
 ## 🛠️ Current Features
 
 ### For Users
+
 - **Personalized Recommendations** - AI suggests events based on your interests
 - **Interest Profiles** - Select & weight preferences across 12 categories
-- **Feedback System** - Rate events with 👍👎 or ⭐ (1-5 stars)
+- **Feedback System** - Rate events with (1-5 stars)
 - **Adaptive Learning** - Recommendations improve as you rate more events
 - **Smart Explanations** - See why each event was recommended
 - **Multi-Category Filtering** - Select multiple categories at once
@@ -125,9 +101,9 @@ chmod +x start-fullstack.sh
 - **Keyword Search** - Search by event name or description
 
 ### For Administrators
+
 - **Multi-Source Ingestion** - Ticketmaster API, JHU Events, Baltimore City
 - **LLM Classification** - Auto-categorize events using Ollama/OpenAI
-- **Deduplication** - Merge duplicate events across sources
 - **Provenance Tracking** - Track event sources and update times
 - **Ingestion Monitoring** - View ingestion job status and metrics
 
@@ -136,27 +112,30 @@ chmod +x start-fullstack.sh
 ## 🔌 API Endpoints
 
 ### Profiles & Interests
+
 - `POST /profiles` - Create user profile
 - `GET /interests` - Get available interests
 - `PUT /profiles/{id}/interests` - Update preferences
 - `GET /profiles/{id}/interests` - Get preferences
 
 ### Events
+
 - `GET /events` - Get personalized events
   - Query params: `profile_id`, `strategy`, `categories`, `noise_levels`, `rank_by`, `date_start`, `date_end`
 - `GET /events/search` - Combined keyword + location + date search
 - `GET /events/near` - Location-based search with radius
 
 ### Feedback
+
 - `POST /feedback` - Submit rating (1-5 stars)
 - `GET /feedback?profile_id=xxx` - Get feedback history
 
 ### Admin
+
 - `GET /admin/ingest/status` - Ingestion metrics and job history
 
 **Full API Docs:** http://localhost:8000/docs
 
----
 
 ## 💡 How It Works
 
@@ -168,28 +147,4 @@ chmod +x start-fullstack.sh
 6. **Learning Updates** → Algorithm updates interests & bandit state
 7. **Better Recommendations** → Future events ranked based on feedback
 
----
 
-## 🏗️ Tech Stack
-
-**Frontend:** Next.js 15 · TypeScript · Tailwind CSS · Radix UI · React Context
-
-**Backend:** Python 3.8+ · FastAPI · SQLAlchemy · PostgreSQL · NumPy · Uvicorn
-
-**ML/AI:** LinUCB Contextual Bandit · Ollama LLM · Online Learning · Vector Embeddings
-
-**Data Sources:** Ticketmaster API · JHU Events · Baltimore City · BeautifulSoup Scraping
-
-**Search:** PostgreSQL pg_trgm · PostGIS · Trigram Similarity
-
----
-
-## 👥 Team
-
-Built by **Team Jay** for OOSE Fall 2024
-
----
-
-## 📝 License
-
-MIT License
