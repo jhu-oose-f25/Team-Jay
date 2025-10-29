@@ -95,6 +95,7 @@ export default function Home() {
             dateStart: dateFilters.start,
             dateEnd: dateFilters.end,
             categories: filters.categories, // Pass all selected categories
+            noiseLevels: filters.noiseLevels, // Pass noise level preferences
             distanceMi: filters.distance,
             lat: 39.3302, // JHU coordinates
             lon: -76.6219,
