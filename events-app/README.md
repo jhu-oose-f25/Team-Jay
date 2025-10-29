@@ -12,7 +12,7 @@ A full-stack events discovery platform for Baltimore with AI-powered personalize
 
 - Python 3.8+
 - Node.js 18+
-- npm
+- PostgreSQL
 
 ### Setup & Run
 
@@ -35,132 +35,124 @@ chmod +x start-fullstack.sh
 
 ---
 
-## ✨ Features
+## 📋 Development by Iteration
+
+### **Iteration 1 — Core Feed (Baseline Event Discovery)**
+
+**Goal:** Deliver a working feed of events that users can browse and filter.
+
+**Features Added:**
+- Database schema for Event, Venue, Organizer, Category
+- Event ingestion from Ticketmaster API
+- Filtering by date, category, and distance
+- Basic ranking by recency/popularity
+- Frontend event list with filter controls
+- Event cards with title, date/time, venue, category tags
+- Pagination support
+- ~100 seeded events from real data source
+
+---
+
+### **Iteration 2 — Interests & Personalization**
+
+**Goal:** Let users express interests and generate a tailored feed.
+
+**Features Added:**
+- Profile system with anonymous profile creation
+- Interest taxonomy (Music, Arts, Tech, Social, Volunteering, Outdoors)
+- User interest preferences with weights (0.0-1.0)
+- Event-interest mapping and backfill
+- Personalized ranking pipeline (interest overlap + recency)
+- LinUCB Bandit algorithm for adaptive recommendations
+- Feed explanations ("Recommended because it matches your interest in Music")
+- Interest picker UI component
+- Profile state management with localStorage
+
+---
+
+### **Iteration 3 — Feedback Loop & Multi-Source Ingestion**
+
+**Goal:** Close the feedback loop and expand event catalog coverage.
+
+**Features Added:**
+
+**Feedback System:**
+- Feedback API (POST/GET /feedback)
+- Rating system (1-5 stars, thumbs up/down)
+- Online learning: user interests update based on feedback
+- LinUCB bandit state updates on feedback
+- Feedback widget UI component
+- Improved ranking with feedback signals
+
+**Multi-Source Ingestion:**
+- Ingestion framework with BaseIngestJob interface
+- Additional data sources: JHU Events, Baltimore City scraper
+- HTML scraping with BeautifulSoup
+- LLM-based category classification for events
+- Noise level classification (quiet/medium/loud)
+- Event deduplication using trigram similarity
+- Canonical event mapping with provenance tracking
+- Ingestion job tracking and logging
+
+**Search & Discovery:**
+- Keyword search with trigram similarity (pg_trgm)
+- Location-based search with PostGIS
+- Combined filters (keyword + location + date)
+- Geospatial queries within radius
+- Admin endpoints for ingestion status
+
+**Additional Features:**
+- Multi-category filtering (comma-separated)
+- Noise level filtering for accessibility
+- Address mapping and actual venue locations
+- Interactive map view for events
+- Provider diversity improvements (Classic strategy default)
+- Expanded candidate pool for better provider mix
+
+---
+
+## 🛠️ Current Features
 
 ### For Users
-
 - **Personalized Recommendations** - AI suggests events based on your interests
-- **Interest Profiles** - Select & weight preferences (Music, Arts, Tech, Social, Volunteering, Outdoors)
+- **Interest Profiles** - Select & weight preferences across 12 categories
 - **Feedback System** - Rate events with 👍👎 or ⭐ (1-5 stars)
 - **Adaptive Learning** - Recommendations improve as you rate more events
 - **Smart Explanations** - See why each event was recommended
+- **Multi-Category Filtering** - Select multiple categories at once
+- **Noise Level Filtering** - Filter by quiet, medium, or loud events
+- **Location Search** - Find events near you with distance filters
+- **Keyword Search** - Search by event name or description
 
-### Technical
-
-- **LinUCB Bandit Algorithm** - Balances exploration vs exploitation
-- **Real-time Learning** - Preferences update from user feedback
-- **Profile Management** - Auto-creates profiles with localStorage persistence
-- **Smart Ranking** - By relevance, recency, distance, and user preferences
-
----
-
-## 🛠️ Development
-
-### Run Full Stack
-
-```bash
-./start-fullstack.sh
-```
-
-### Run Backend Only
-
-```bash
-cd backend
-python -m uvicorn api:app --port 8000 --reload
-```
-
-### Run Frontend Only
-
-```bash
-cd frontend
-npm run dev
-```
-
-### Run Tests
-
-```bash
-cd backend
-python tests/test_feedback.py
-python tests/test_ranking.py
-```
-
-### Kill Processes
-
-```bash
-lsof -ti:8000 -ti:3000 | xargs kill -9
-```
-
----
-
-## 📁 Project Structure
-
-```
-events-app/
-├── backend/
-│   ├── api.py              # FastAPI endpoints
-│   ├── bandit.py           # LinUCB algorithm & learning
-│   ├── db.py               # Database utilities
-│   ├── migrations/         # Database migrations
-│   └── tests/              # Test suite
-├── frontend/
-│   └── src/
-│       ├── components/
-│       │   ├── feedback-widget.tsx    # Rating system
-│       │   ├── interests-picker.tsx   # Interest selection
-│       │   └── event-card.tsx         # Event display
-│       ├── contexts/
-│       │   └── profile-context.tsx    # User state management
-│       └── lib/
-│           └── api.ts                 # API integration
-├── start-fullstack.sh      # 🚀 Main launch script
-└── requirements.txt        # Python dependencies
-```
+### For Administrators
+- **Multi-Source Ingestion** - Ticketmaster API, JHU Events, Baltimore City
+- **LLM Classification** - Auto-categorize events using Ollama/OpenAI
+- **Deduplication** - Merge duplicate events across sources
+- **Provenance Tracking** - Track event sources and update times
+- **Ingestion Monitoring** - View ingestion job status and metrics
 
 ---
 
 ## 🔌 API Endpoints
 
 ### Profiles & Interests
-
-| Method | Endpoint                   | Description             |
-| ------ | -------------------------- | ----------------------- |
-| POST   | `/profiles`                | Create user profile     |
-| GET    | `/interests`               | Get available interests |
-| PUT    | `/profiles/{id}/interests` | Update user preferences |
-| GET    | `/profiles/{id}/interests` | Get user preferences    |
+- `POST /profiles` - Create user profile
+- `GET /interests` - Get available interests
+- `PUT /profiles/{id}/interests` - Update preferences
+- `GET /profiles/{id}/interests` - Get preferences
 
 ### Events
-
-| Method | Endpoint  | Description             |
-| ------ | --------- | ----------------------- |
-| GET    | `/events` | Get personalized events |
-
-**Query Params:** `profile_id`, `strategy` (classic/bandit), `explain`, `rank_by`, `date_start`, `date_end`
+- `GET /events` - Get personalized events
+  - Query params: `profile_id`, `strategy`, `categories`, `noise_levels`, `rank_by`, `date_start`, `date_end`
+- `GET /events/search` - Combined keyword + location + date search
+- `GET /events/near` - Location-based search with radius
 
 ### Feedback
+- `POST /feedback` - Submit rating (1-5 stars)
+- `GET /feedback?profile_id=xxx` - Get feedback history
 
-| Method | Endpoint                   | Description               |
-| ------ | -------------------------- | ------------------------- |
-| POST   | `/feedback`                | Submit rating (1-5 stars) |
-| GET    | `/feedback?profile_id=xxx` | Get feedback history      |
-
-**Request Body:**
-
-```json
-{
-  "profile_id": "uuid",
-  "event_id": "uuid",
-  "rating": 1-5,
-  "review_text": "optional",
-  "would_recommend": true
-}
-```
-
-### Health
-
-| Method | Endpoint   | Description  |
-| ------ | ---------- | ------------ |
-| GET    | `/healthz` | Health check |
+### Admin
+- `GET /admin/ingest/status` - Ingestion metrics and job history
 
 **Full API Docs:** http://localhost:8000/docs
 
@@ -169,65 +161,12 @@ events-app/
 ## 💡 How It Works
 
 1. **Profile Creation** → Auto-created on first visit, stored in localStorage
-2. **Interest Selection** → Choose 6 categories with weights (0.0-1.0)
+2. **Interest Selection** → Choose categories with weights (0.0-1.0)
 3. **Get Recommendations** → Classic (dot product) or Bandit (LinUCB) algorithm
-4. **Rate Events** → Thumbs up/down or 1-5 stars
-5. **Learning Updates** → Algorithm updates user interests & bandit state
-6. **Better Recommendations** → Future events ranked based on your feedback
-
----
-
-## 🧪 Testing Feedback
-
-1. Start app: `./start-fullstack.sh`
-2. Open http://localhost:3000
-3. Set interests (modal appears for new users)
-4. Rate events with 👍👎 or ⭐⭐⭐⭐⭐
-5. Watch feed refresh with improved recommendations!
-
----
-
-## 🐛 Troubleshooting
-
-### Port Already in Use
-
-```bash
-lsof -ti:8000 -ti:3000 | xargs kill -9
-./start-fullstack.sh
-```
-
-### Module Not Found (Python)
-
-```bash
-cd events-app
-export PYTHONPATH=$(pwd)
-python -m uvicorn backend.api:app --port 8000
-```
-
-### Missing Dependencies
-
-```bash
-# Python
-pip install -r requirements.txt
-
-# Frontend
-cd frontend && npm install && cd ..
-```
-
-### View Backend Logs
-
-**Terminal 1:**
-
-```bash
-cd events-app
-python -m uvicorn backend.api:app --port 8000
-```
-
-**Terminal 2:**
-
-```bash
-cd frontend && npm run dev
-```
+4. **Filter & Search** → By category, noise level, location, date, keywords
+5. **Rate Events** → Thumbs up/down or 1-5 stars
+6. **Learning Updates** → Algorithm updates interests & bandit state
+7. **Better Recommendations** → Future events ranked based on feedback
 
 ---
 
@@ -235,21 +174,13 @@ cd frontend && npm run dev
 
 **Frontend:** Next.js 15 · TypeScript · Tailwind CSS · Radix UI · React Context
 
-**Backend:** Python 3.8+ · FastAPI · SQLAlchemy · PostgreSQL (Supabase) · NumPy · Uvicorn
+**Backend:** Python 3.8+ · FastAPI · SQLAlchemy · PostgreSQL · NumPy · Uvicorn
 
-**ML/Algorithms:** LinUCB Contextual Bandit · Online Learning · Vector Embeddings
+**ML/AI:** LinUCB Contextual Bandit · Ollama LLM · Online Learning · Vector Embeddings
 
----
+**Data Sources:** Ticketmaster API · JHU Events · Baltimore City · BeautifulSoup Scraping
 
-**Code Style:** Python (PEP 8) · TypeScript (existing patterns) · Clear commit messages
-
----
-
-## 📚 Additional Resources
-
-- **Backend API Examples:** `backend/README`
-- **Frontend Details:** `frontend/README.md`
-- **Ranking Tests:** `RANKING_TEST_GUIDE.md`
+**Search:** PostgreSQL pg_trgm · PostGIS · Trigram Similarity
 
 ---
 
