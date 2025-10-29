@@ -94,16 +94,16 @@ export default function Home() {
           const result = await fetchEventsFromAPI(pageNum, 12, {
             dateStart: dateFilters.start,
             dateEnd: dateFilters.end,
-          categories: filters.categories, // Pass all selected categories
-          noiseLevels: filters.noiseLevels, // Pass noise level preferences
-          distanceMi: filters.distance,
-          lat: 39.3302, // JHU coordinates
-          lon: -76.6219,
-          rankBy: filters.rankBy,
-          profileId: profileId || undefined,
-          strategy: "classic", // Use classic for better provider diversity
-          explain: true,
-        });
+            categories: filters.categories, // Pass all selected categories
+            noiseLevels: filters.noiseLevels, // Pass noise level preferences
+            distanceMi: filters.distance,
+            lat: 39.3302, // JHU coordinates
+            lon: -76.6219,
+            rankBy: filters.rankBy,
+            profileId: profileId || undefined,
+            strategy: "classic", // Use classic for better provider diversity
+            explain: true,
+          });
 
           // Set backend as connected
           setBackendConnected(true);
