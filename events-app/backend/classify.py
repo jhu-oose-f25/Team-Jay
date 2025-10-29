@@ -23,6 +23,7 @@ LLM_RETRIES   = int(os.getenv("EVENT_LLM_RETRIES", "2"))
 OLLAMA_HOST   = os.getenv("OLLAMA_HOST", "http://localhost:11434") # change if remote
 
 _ALLOWED = ["big_group", "small_group", "family", "date_night", "solo"]
+_CATEGORY_ALLOWED = ["Music", "Arts", "Theatre", "Social", "Sports", "Academic", "Film", "Tech", "Volunteering", "Outdoors", "Food", "Other"]
 
 # ── Heuristic fallback (fast, cheap) ──────────────────────────────────────────
 def _heuristic_group_type(ev: Dict) -> Tuple[str, float, str]:
@@ -208,3 +209,162 @@ def persist_group_type(event_id, label, confidence, model, prompt_hash):
         INSERT INTO event_cls_audit (event_id, label, confidence, model, prompt_hash)
         VALUES (:eid, :label, :conf, :model, :ph)
     """), {"eid": event_id, "label": label, "conf": confidence, "model": model, "ph": prompt_hash})
+
+# ── Category Classification (NEW) ────────────────────────────────────────────
+
+def _heuristic_category(ev: Dict) -> Tuple[str, float, str]:
+    """Heuristic fallback for category classification (fast, cheap)."""
+    title = (ev.get("title") or "").lower()
+    desc  = (ev.get("description") or "").lower()
+    cat   = (ev.get("category") or "").lower()
+    text_blob = " ".join([title, desc, cat])
+
+    # Check each category by keywords
+    if any(k in text_blob for k in ["concert", "music", "band", "jazz", "orchestra", "recital", "singer", "dj", "album"]):
+        return "Music", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["film", "movie", "screening", "cinema", "documentary"]):
+        return "Film", 0.75, "heuristic-v1"
+    if any(k in text_blob for k in ["play", "theatre", "theater", "drama", "musical", "broadway", "stage"]):
+        return "Theatre", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["art", "gallery", "exhibition", "museum", "painting", "sculpture", "visual"]):
+        return "Arts", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["sports", "game", "match", "tournament", "athletic", "championship", "league"]):
+        return "Sports", 0.75, "heuristic-v1"
+    if any(k in text_blob for k in ["lecture", "seminar", "academic", "research", "conference", "symposium", "workshop", "talk"]):
+        return "Academic", 0.65, "heuristic-v1"
+    if any(k in text_blob for k in ["tech", "technology", "coding", "software", "hackathon", "startup", "digital"]):
+        return "Tech", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["volunteer", "charity", "community service", "fundraiser", "nonprofit"]):
+        return "Volunteering", 0.75, "heuristic-v1"
+    if any(k in text_blob for k in ["outdoor", "hiking", "nature", "park", "camping", "trail"]):
+        return "Outdoors", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["food", "dining", "restaurant", "cooking", "culinary", "tasting", "wine"]):
+        return "Food", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["party", "social", "networking", "meetup", "gathering", "mixer"]):
+        return "Social", 0.60, "heuristic-v1"
+    
+    return "Other", 0.50, "heuristic-v1"
+
+def _sanitize_category_conf(obj: dict) -> tuple[str, float]:
+    """Sanitize LLM response for category classification."""
+    label = (obj.get("category") or "").strip()
+    try:
+        conf = float(obj.get("confidence", 0.0))
+    except Exception:
+        conf = 0.0
+    if label not in _CATEGORY_ALLOWED:
+        label = "Other"
+    conf = min(max(conf, 0.0), 1.0)
+    return label, conf
+
+def _category_prompt_and_hash(payload: Dict) -> tuple[str, str, str]:
+    """Create LLM prompt for category classification."""
+    system = (
+        "You classify events into exactly one category from "
+        f"{_CATEGORY_ALLOWED}. Return strict JSON: "
+        "{\"category\":\"<one of the allowed>\",\"confidence\":0..1}. "
+        "Use title/description as cues. Be specific: classify music events as 'Music', "
+        "film screenings as 'Film', theatre as 'Theatre', art exhibits as 'Arts', etc. "
+        "Only use 'Academic' for lectures/seminars/workshops. "
+        "Only use 'Other' if nothing else fits."
+    )
+    user = {
+        "title": payload.get("title"),
+        "description": payload.get("description"),
+    }
+    ph = hashlib.sha256(json.dumps(user, sort_keys=True).encode()).hexdigest()[:16]
+    return system, json.dumps(user, ensure_ascii=False), ph
+
+def _call_llm_category_ollama(payload: Dict) -> Tuple[str, float, str]:
+    """Call Ollama LLM for category classification."""
+    system, user_json, _ = _category_prompt_and_hash(payload)
+    try:
+        # Try chat API first
+        body = {
+            "model": LLM_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user",   "content": user_json},
+            ],
+            "stream": False,
+            "options": {"temperature": 0.2},
+        }
+        r = requests.post(f"{OLLAMA_HOST}/api/chat", json=body, timeout=LLM_TIMEOUT_S)
+        r.raise_for_status()
+        data = r.json()
+        content = (data.get("message", {}) or {}).get("content", "").strip()
+        parsed = _extract_json(content)
+        label, conf = _sanitize_category_conf(parsed)
+        return label, conf, data.get("model", LLM_MODEL)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            # Fall back to generate API
+            logger.info("Ollama /api/chat not found; falling back to /api/generate")
+            prompt = f"{system}\n\nUSER:\n{user_json}\n\nJSON ONLY:"
+            body = {"model": LLM_MODEL, "prompt": prompt, "options": {"temperature": 0}, "stream": False}
+            r = requests.post(f"{OLLAMA_HOST}/api/generate", json=body, timeout=LLM_TIMEOUT_S)
+            r.raise_for_status()
+            data = r.json()
+            content = (data.get("response") or "").strip()
+            parsed = _extract_json(content)
+            label, conf = _sanitize_category_conf(parsed)
+            return label, conf, data.get("model", LLM_MODEL)
+        raise
+
+def _call_llm_category_openai(payload: Dict) -> Tuple[str, float, str]:
+    """Call OpenAI for category classification."""
+    import openai
+    client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    system, user_json, _ = _category_prompt_and_hash(payload)
+    resp = client.chat.completions.create(
+        model=LLM_MODEL,
+        messages=[{"role": "system", "content": system},
+                  {"role": "user",   "content": user_json}],
+        temperature=0.2,
+        max_tokens=128,
+        timeout=LLM_TIMEOUT_S,
+    )
+    content = resp.choices[0].message.content.strip()
+    parsed = _extract_json(content)
+    label, conf = _sanitize_category_conf(parsed)
+    return label, conf, getattr(resp, "model", LLM_MODEL)
+
+def _call_llm_category(payload: Dict) -> Tuple[str, float, str]:
+    """Call LLM for category classification with fallback to heuristic."""
+    if not LLM_ENABLED:
+        return _heuristic_category(payload)
+
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            if LLM_PROVIDER == "ollama":
+                return _call_llm_category_ollama(payload)
+            elif LLM_PROVIDER == "openai":
+                return _call_llm_category_openai(payload)
+            else:
+                logger.warning(f"Unknown LLM_PROVIDER={LLM_PROVIDER}; using heuristic for category.")
+                return _heuristic_category(payload)
+        except Exception as e:
+            logger.warning(f"LLM category classify error (attempt {attempt}): {e}")
+            if attempt >= LLM_RETRIES:
+                return _heuristic_category(payload)
+            time.sleep(0.25)
+
+def classify_event_category(event_row: Dict) -> Tuple[str, float, str]:
+    """
+    Classify an event into a category using LLM or heuristics.
+    
+    Args:
+        event_row: Dict with 'title' and 'description' keys
+        
+    Returns:
+        Tuple of (category, confidence, model_used)
+    """
+    payload = {
+        "title": event_row.get("title"),
+        "description": event_row.get("description"),
+    }
+    category, confidence, model = _call_llm_category(payload)
+    logger.info(f"Classified '{event_row.get('title', '')[:50]}' as '{category}' (confidence={confidence:.2f}, model={model})")
+    return category, confidence, model
