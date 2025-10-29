@@ -65,7 +65,7 @@ export async function fetchEventsFromAPI(
   filters?: {
     dateStart?: string;
     dateEnd?: string;
-    category?: string;
+    categories?: string[];
     distanceMi?: number;
     lat?: number;
     lon?: number;
@@ -87,8 +87,8 @@ export async function fetchEventsFromAPI(
     if (filters?.dateEnd) {
       params.append("date_end", filters.dateEnd);
     }
-    if (filters?.category) {
-      params.append("category", filters.category);
+    if (filters?.categories && filters.categories.length > 0) {
+      params.append("categories", filters.categories.join(","));
     }
     if (filters?.distanceMi) {
       params.append("distance_mi", filters.distanceMi.toString());

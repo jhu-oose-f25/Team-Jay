@@ -463,6 +463,7 @@ def list_events(
         None, description="Ranking strategy (defaults to bandit if profile_id provided)"
     ),
     explain: bool = Query(False, description="Include explanation strings"),
+    categories: Optional[str] = Query(None, description="Filter by categories (comma-separated, e.g., 'Music,Arts,Tech')"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -474,11 +475,36 @@ def list_events(
 
     logger.info(f"Fetching real events from database - page {page}, size {page_size}")
     now = datetime.now(timezone.utc)
+    
+    # Parse categories (comma-separated)
+    category_list = []
+    if categories:
+        category_list = [cat.strip() for cat in categories.split(',') if cat.strip()]
 
     with engine.connect() as conn:
+        # Build total count query with optional category filter
+        if category_list:
+            # Build OR conditions for multiple categories (partial match)
+            category_conditions = " OR ".join([
+                f"c.name ILIKE :cat{i}" for i in range(len(category_list))
+            ])
+            count_sql = f"""
+                set search_path=app,public; 
+                SELECT COUNT(*) 
+                FROM events e
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE e.start_at > :now AND ({category_conditions})
+            """
+            count_params = {"now": now}
+            for i, cat in enumerate(category_list):
+                count_params[f"cat{i}"] = f"%{cat}%"
+        else:
+            count_sql = "set search_path=app,public; SELECT COUNT(*) FROM events WHERE start_at > :now"
+            count_params = {"now": now}
+        
         total_count = conn.execute(
-            text("set search_path=app,public; select count(*) from events where start_at > :now"),
-            {"now": now},
+            text(count_sql),
+            count_params,
         ).scalar_one()
 
         # -------------------------------
@@ -498,6 +524,14 @@ def list_events(
             else:
                 order_clause = "ORDER BY e.start_at ASC"
 
+            # Build category filter for multiple categories (partial match)
+            category_filter = ""
+            if category_list:
+                category_conditions = " OR ".join([
+                    f"c.name ILIKE :cat{i}" for i in range(len(category_list))
+                ])
+                category_filter = f"AND ({category_conditions})"
+            
             sql = f"""
             set search_path=app,public;
             SELECT e.id, e.title, e.start_at, e.end_at, e.url,
@@ -519,13 +553,17 @@ def list_events(
                    END AS distance_mi
             FROM events e
             LEFT JOIN categories c ON c.id = e.category_id
-            WHERE e.start_at > :now
+            WHERE e.start_at > :now {category_filter}
             {order_clause}
             LIMIT :limit OFFSET :offset
             """
+            params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
+            for i, cat in enumerate(category_list):
+                params[f"cat{i}"] = f"%{cat}%"
+            
             rows = conn.execute(
                 text(sql),
-                {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon},
+                params,
             ).mappings().all()
 
             items = [
@@ -559,7 +597,16 @@ def list_events(
         effective_strategy = strategy or ("bandit" if profile_id else "classic")
 
         candidate_limit = min(500, page_size * 10)
-        base_sql = """
+        
+        # Build category filter for multiple categories (partial match)
+        category_filter = ""
+        if category_list:
+            category_conditions = " OR ".join([
+                f"c.name ILIKE :cat{i}" for i in range(len(category_list))
+            ])
+            category_filter = f"AND ({category_conditions})"
+        
+        base_sql = f"""
         set search_path=app,public;
         SELECT e.id, e.title, e.start_at, e.end_at, e.url,
             c.name AS category, e.venue_name, e.city, e.state,
@@ -580,14 +627,18 @@ def list_events(
             END AS distance_mi
         FROM events e
         LEFT JOIN categories c ON c.id = e.category_id
-        WHERE e.start_at > :now
+        WHERE e.start_at > :now {category_filter}
         ORDER BY e.start_at ASC
         LIMIT :limit
         """
 
+        base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
+        for i, cat in enumerate(category_list):
+            base_params[f"cat{i}"] = f"%{cat}%"
+        
         rows = conn.execute(
             text(base_sql),
-            {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon},
+            base_params,
         ).mappings().all()
 
         if not rows:
@@ -673,10 +724,12 @@ def list_events(
         end = start + page_size
         page_items = scored[start:end]
 
-        total_pages = (total_count + page_size - 1) // page_size
+        # Use filtered count if we filtered by categories
+        filtered_total = len(scored) if category_list else total_count
+        total_pages = (filtered_total + page_size - 1) // page_size
         return EventsResponse(
             items=page_items,
-            total=total_count,
+            total=filtered_total,
             page=page,
             page_size=page_size,
             total_pages=total_pages,
