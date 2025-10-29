@@ -18,6 +18,10 @@ export interface ApiEvent {
   distance_mi?: number;
   score: number;
   explanations?: string[];
+  lat?: number;
+  lon?: number;
+  street?: string;
+  postal_code?: string;
 }
 
 export interface ApiEventsResponse {
@@ -39,8 +43,12 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
       id: `venue-${apiEvent.id}`,
       name: apiEvent.venue_name || "Unknown Venue",
       address: apiEvent.venue_name || "Unknown Venue",
+      addressShort: apiEvent.city,
       city: apiEvent.city || "Baltimore",
       state: apiEvent.state || "MD",
+      zipCode: apiEvent.postal_code,
+      latitude: apiEvent.lat,
+      longitude: apiEvent.lon,
     },
     organizer: {
       id: `org-${apiEvent.id}`,
