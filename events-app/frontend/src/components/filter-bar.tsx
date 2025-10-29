@@ -62,10 +62,30 @@ const categories: Category[] = [
   "Other",
 ];
 
-const noiseLevels: { value: NoiseLevel; label: string; emoji: string; description: string }[] = [
-  { value: "quiet", label: "Quiet", emoji: "🔇", description: "Libraries, lectures, film screenings" },
-  { value: "medium", label: "Medium", emoji: "🔉", description: "Theatre, cafes, networking events" },
-  { value: "loud", label: "Loud", emoji: "🔊", description: "Concerts, sports, festivals" },
+const noiseLevels: {
+  value: NoiseLevel;
+  label: string;
+  emoji: string;
+  description: string;
+}[] = [
+  {
+    value: "quiet",
+    label: "Quiet",
+    emoji: "🔇",
+    description: "Libraries, lectures, film screenings",
+  },
+  {
+    value: "medium",
+    label: "Medium",
+    emoji: "🔉",
+    description: "Theatre, cafes, networking events",
+  },
+  {
+    value: "loud",
+    label: "Loud",
+    emoji: "🔊",
+    description: "Concerts, sports, festivals",
+  },
 ];
 
 const rankingOptions = [
@@ -169,6 +189,7 @@ const getDistanceBadgeStyle = (distance: number) => {
 export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
+  const [isNoiseLevelOpen, setIsNoiseLevelOpen] = useState(false);
 
   const handleDateChange = (datePreset: string) => {
     onChange?.({
@@ -408,39 +429,46 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             <label className="text-sm font-medium text-[var(--fg)] mb-1 block">
               Noise Level
             </label>
-            <div className="space-y-2">
-              {noiseLevels.map((level) => (
-                <div
-                  key={level.value}
-                  className={`flex items-center space-x-2 p-2 rounded-md border cursor-pointer transition-colors ${
-                    value.noiseLevels?.includes(level.value)
-                      ? "bg-[var(--brand)]/10 border-[var(--brand)]"
-                      : "border-[var(--muted)]/20 hover:bg-[var(--muted)]/5"
-                  }`}
-                  onClick={() => handleNoiseLevelToggle(level.value)}
-                >
-                  <Checkbox
-                    id={level.value}
-                    checked={value.noiseLevels?.includes(level.value) || false}
-                    onCheckedChange={() => handleNoiseLevelToggle(level.value)}
-                  />
-                  <label
-                    htmlFor={level.value}
-                    className="flex-1 text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">{level.emoji}</span>
-                      <div>
-                        <div>{level.label}</div>
-                        <div className="text-xs text-[var(--muted)] font-normal">
-                          {level.description}
+            <Popover open={isNoiseLevelOpen} onOpenChange={setIsNoiseLevelOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="outline" className="w-full justify-between">
+                  {value.noiseLevels?.length
+                    ? `${value.noiseLevels.length} selected`
+                    : "All noise levels"}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-80">
+                <div className="space-y-2">
+                  {noiseLevels.map((level) => (
+                    <div
+                      key={level.value}
+                      className="flex items-center space-x-2 p-2 rounded-md hover:bg-[var(--muted)]/5 cursor-pointer"
+                      onClick={() => handleNoiseLevelToggle(level.value)}
+                    >
+                      <Checkbox
+                        id={level.value}
+                        checked={value.noiseLevels?.includes(level.value) || false}
+                        onCheckedChange={() => handleNoiseLevelToggle(level.value)}
+                      />
+                      <label
+                        htmlFor={level.value}
+                        className="flex-1 text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-lg">{level.emoji}</span>
+                          <div>
+                            <div>{level.label}</div>
+                            <div className="text-xs text-[var(--muted)] font-normal">
+                              {level.description}
+                            </div>
+                          </div>
                         </div>
-                      </div>
+                      </label>
                     </div>
-                  </label>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </PopoverContent>
+            </Popover>
           </div>
 
           {/* Distance */}
