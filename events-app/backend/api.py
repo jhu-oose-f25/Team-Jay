@@ -464,6 +464,7 @@ def list_events(
     ),
     explain: bool = Query(False, description="Include explanation strings"),
     categories: Optional[str] = Query(None, description="Filter by categories (comma-separated, e.g., 'Music,Arts,Tech')"),
+    noise_levels: Optional[str] = Query(None, description="Filter by noise levels (comma-separated, e.g., 'quiet,medium')"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -480,27 +481,51 @@ def list_events(
     category_list = []
     if categories:
         category_list = [cat.strip() for cat in categories.split(',') if cat.strip()]
+    
+    # Parse noise levels (comma-separated)
+    noise_level_list = []
+    if noise_levels:
+        noise_level_list = [nl.strip().lower() for nl in noise_levels.split(',') if nl.strip()]
 
     with engine.connect() as conn:
-        # Build total count query with optional category filter
+        # Build total count query with optional category and noise level filters
+        where_conditions = ["e.start_at > :now"]
+        count_params = {"now": now}
+        
         if category_list:
             # Build OR conditions for multiple categories (partial match)
             category_conditions = " OR ".join([
                 f"c.name ILIKE :cat{i}" for i in range(len(category_list))
             ])
+            where_conditions.append(f"({category_conditions})")
+            for i, cat in enumerate(category_list):
+                count_params[f"cat{i}"] = f"%{cat}%"
+        
+        if noise_level_list:
+            # Build OR conditions for multiple noise levels
+            noise_conditions = " OR ".join([
+                f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
+            ])
+            where_conditions.append(f"({noise_conditions})")
+            for i, nl in enumerate(noise_level_list):
+                count_params[f"noise{i}"] = nl
+        
+        # Build final count SQL
+        if category_list:
             count_sql = f"""
                 set search_path=app,public; 
                 SELECT COUNT(*) 
                 FROM events e
                 LEFT JOIN categories c ON c.id = e.category_id
-                WHERE e.start_at > :now AND ({category_conditions})
+                WHERE {' AND '.join(where_conditions)}
             """
-            count_params = {"now": now}
-            for i, cat in enumerate(category_list):
-                count_params[f"cat{i}"] = f"%{cat}%"
         else:
-            count_sql = "set search_path=app,public; SELECT COUNT(*) FROM events WHERE start_at > :now"
-            count_params = {"now": now}
+            count_sql = f"""
+                set search_path=app,public; 
+                SELECT COUNT(*) 
+                FROM events e
+                WHERE {' AND '.join(where_conditions)}
+            """
         
         total_count = conn.execute(
             text(count_sql),
@@ -524,19 +549,35 @@ def list_events(
             else:
                 order_clause = "ORDER BY e.start_at ASC"
 
-            # Build category filter for multiple categories (partial match)
-            category_filter = ""
+            # Build filter conditions for categories and noise levels
+            filters = []
+            params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
+            
             if category_list:
                 category_conditions = " OR ".join([
                     f"c.name ILIKE :cat{i}" for i in range(len(category_list))
                 ])
-                category_filter = f"AND ({category_conditions})"
+                filters.append(f"({category_conditions})")
+                for i, cat in enumerate(category_list):
+                    params[f"cat{i}"] = f"%{cat}%"
+            
+            if noise_level_list:
+                noise_conditions = " OR ".join([
+                    f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
+                ])
+                filters.append(f"({noise_conditions})")
+                for i, nl in enumerate(noise_level_list):
+                    params[f"noise{i}"] = nl
+            
+            filter_clause = ""
+            if filters:
+                filter_clause = "AND " + " AND ".join(filters)
             
             sql = f"""
             set search_path=app,public;
             SELECT e.id, e.title, e.start_at, e.end_at, e.url,
                    c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type,
+                   e.provider, e.organizer_name, e.group_type, e.noise_level,
                    CASE
                        WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
                            CAST(6371 * acos(
@@ -553,13 +594,10 @@ def list_events(
                    END AS distance_mi
             FROM events e
             LEFT JOIN categories c ON c.id = e.category_id
-            WHERE e.start_at > :now {category_filter}
+            WHERE e.start_at > :now {filter_clause}
             {order_clause}
             LIMIT :limit OFFSET :offset
             """
-            params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
-            for i, cat in enumerate(category_list):
-                params[f"cat{i}"] = f"%{cat}%"
             
             rows = conn.execute(
                 text(sql),
@@ -600,19 +638,35 @@ def list_events(
         # Pull more events to avoid Ticketmaster dominating early dates
         candidate_limit = min(500, max(200, page_size * 10))
         
-        # Build category filter for multiple categories (partial match)
-        category_filter = ""
+        # Build filter conditions for categories and noise levels
+        score_filters = []
+        base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
+        
         if category_list:
             category_conditions = " OR ".join([
                 f"c.name ILIKE :cat{i}" for i in range(len(category_list))
             ])
-            category_filter = f"AND ({category_conditions})"
+            score_filters.append(f"({category_conditions})")
+            for i, cat in enumerate(category_list):
+                base_params[f"cat{i}"] = f"%{cat}%"
+        
+        if noise_level_list:
+            noise_conditions = " OR ".join([
+                f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
+            ])
+            score_filters.append(f"({noise_conditions})")
+            for i, nl in enumerate(noise_level_list):
+                base_params[f"noise{i}"] = nl
+        
+        filter_clause = ""
+        if score_filters:
+            filter_clause = "AND " + " AND ".join(score_filters)
         
         base_sql = f"""
         set search_path=app,public;
         SELECT e.id, e.title, e.start_at, e.end_at, e.url,
             c.name AS category, e.venue_name, e.city, e.state,
-            e.provider, e.organizer_name, e.group_type,           -- NEW
+            e.provider, e.organizer_name, e.group_type, e.noise_level,
             CASE
                 WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
                     CAST(6371 * acos(
@@ -629,14 +683,10 @@ def list_events(
             END AS distance_mi
         FROM events e
         LEFT JOIN categories c ON c.id = e.category_id
-        WHERE e.start_at > :now {category_filter}
+        WHERE e.start_at > :now {filter_clause}
         ORDER BY e.start_at ASC, e.provider ASC
         LIMIT :limit
         """
-
-        base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
-        for i, cat in enumerate(category_list):
-            base_params[f"cat{i}"] = f"%{cat}%"
         
         rows = conn.execute(
             text(base_sql),
