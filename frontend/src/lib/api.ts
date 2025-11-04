@@ -361,3 +361,146 @@ export async function submitFeedback(
     throw error;
   }
 }
+
+// Follow/Following APIs
+export interface ProfileSummary {
+  id: string;
+  username: string;
+  first_name?: string;
+  last_name?: string;
+  avatar_url?: string;
+  bio?: string;
+}
+
+export interface FollowListResponse {
+  items: ProfileSummary[];
+  total: number;
+}
+
+export interface FollowStatus {
+  is_following: boolean;
+  is_followed_by: boolean;
+  is_mutual: boolean;
+}
+
+export async function followUser(
+  profileId: string,
+  targetProfileId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/follow/${targetProfileId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to follow user: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error following user:", error);
+    throw error;
+  }
+}
+
+export async function unfollowUser(
+  profileId: string,
+  targetProfileId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/follow/${targetProfileId}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to unfollow user: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error unfollowing user:", error);
+    throw error;
+  }
+}
+
+export async function getFollowing(
+  profileId: string,
+  limit: number = 50,
+  offset: number = 0
+): Promise<FollowListResponse> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/following?limit=${limit}&offset=${offset}`
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get following list: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting following list:", error);
+    throw error;
+  }
+}
+
+export async function getFollowers(
+  profileId: string,
+  limit: number = 50,
+  offset: number = 0
+): Promise<FollowListResponse> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/followers?limit=${limit}&offset=${offset}`
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get followers list: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting followers list:", error);
+    throw error;
+  }
+}
+
+export async function getFollowStatus(
+  profileId: string,
+  targetProfileId: string
+): Promise<FollowStatus> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/follow-status/${targetProfileId}`
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get follow status: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting follow status:", error);
+    throw error;
+  }
+}
