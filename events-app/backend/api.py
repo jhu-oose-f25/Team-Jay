@@ -261,6 +261,56 @@ class UserInterestsResponse(BaseModel):
     }
 
 
+# === Follow/Following Models ===
+class ProfileSummary(BaseModel):
+    """Summary of a user profile for follow lists"""
+    id: UUID
+    username: str
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    bio: Optional[str] = None
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "123e4567-e89b-12d3-a456-426614174000",
+                    "username": "john_doe",
+                    "first_name": "John",
+                    "last_name": "Doe",
+                    "avatar_url": "https://example.com/avatar.jpg",
+                    "bio": "Event enthusiast"
+                }
+            ]
+        }
+    }
+
+
+class FollowListResponse(BaseModel):
+    """Response containing list of followers or following"""
+    items: List[ProfileSummary]
+    total: int
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "123e4567-e89b-12d3-a456-426614174000",
+                            "username": "john_doe",
+                            "first_name": "John",
+                            "last_name": "Doe"
+                        }
+                    ],
+                    "total": 1
+                }
+            ]
+        }
+    }
+
+
 @app.get("/healthz")
 def health_check():
     """Health check endpoint with database connectivity test."""
@@ -1496,6 +1546,253 @@ def get_profile_interests(
     ]
     return UserInterestsResponse(interests=interests)
 
+
+# === Follow/Following Endpoints ===
+@app.post("/profiles/{profile_id}/follow/{target_profile_id}", status_code=200, tags=["Profiles", "Follow"])
+def follow_user(
+    profile_id: UUID,
+    target_profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """
+    Follow a user.
+    
+    Creates a follow relationship where profile_id follows target_profile_id.
+    Returns an error if trying to follow yourself or if already following.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Prevent self-following
+    if effective_profile_id == target_profile_id:
+        raise HTTPException(status_code=400, detail="Cannot follow yourself")
+    
+    # Verify both profiles exist
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    target_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": target_profile_id},
+    ).fetchone()
+    if not target_check:
+        raise HTTPException(status_code=404, detail=f"Profile {target_profile_id} not found")
+    
+    # Check if already following
+    existing = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
+        {"fid": effective_profile_id, "tid": target_profile_id},
+    ).fetchone()
+    if existing:
+        raise HTTPException(status_code=400, detail="Already following this user")
+    
+    # Create follow relationship
+    try:
+        run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO follows (id, follower_id, following_id, created_at)
+                VALUES (gen_random_uuid(), :fid, :tid, now())
+            """),
+            {"fid": effective_profile_id, "tid": target_profile_id},
+        )
+        return {"message": "Successfully followed user", "follower_id": str(effective_profile_id), "following_id": str(target_profile_id)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to follow user: {str(e)}")
+
+
+@app.delete("/profiles/{profile_id}/follow/{target_profile_id}", status_code=200, tags=["Profiles", "Follow"])
+def unfollow_user(
+    profile_id: UUID,
+    target_profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """
+    Unfollow a user.
+    
+    Removes the follow relationship where profile_id follows target_profile_id.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Check if following relationship exists
+    existing = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
+        {"fid": effective_profile_id, "tid": target_profile_id},
+    ).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Not following this user")
+    
+    # Remove follow relationship
+    try:
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                DELETE FROM follows
+                WHERE follower_id = :fid AND following_id = :tid
+            """),
+            {"fid": effective_profile_id, "tid": target_profile_id},
+        )
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Follow relationship not found")
+        return {"message": "Successfully unfollowed user", "follower_id": str(effective_profile_id), "following_id": str(target_profile_id)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to unfollow user: {str(e)}")
+
+
+@app.get("/profiles/{profile_id}/following", response_model=FollowListResponse, tags=["Profiles", "Follow"])
+def get_following(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum number of items to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    Get list of users that a profile is following.
+    
+    Returns a paginated list of profiles that the specified profile follows.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    # Get following list
+    rows = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT p.id, p.username, p.first_name, p.last_name, p.avatar_url, p.bio
+            FROM follows f
+            JOIN profiles p ON p.id = f.following_id
+            WHERE f.follower_id = :pid
+            ORDER BY f.created_at DESC
+            LIMIT :limit OFFSET :offset
+        """),
+        {"pid": effective_profile_id, "limit": limit, "offset": offset},
+    ).mappings().all()
+    
+    # Get total count
+    total_count = run_sql(
+        text("set search_path=app,public; SELECT COUNT(*) FROM follows WHERE follower_id = :pid"),
+        {"pid": effective_profile_id},
+    ).scalar_one()
+    
+    items = [
+        ProfileSummary(
+            id=r["id"],
+            username=r["username"],
+            first_name=r["first_name"],
+            last_name=r["last_name"],
+            avatar_url=r["avatar_url"],
+            bio=r["bio"],
+        )
+        for r in rows
+    ]
+    
+    return FollowListResponse(items=items, total=total_count)
+
+
+@app.get("/profiles/{profile_id}/followers", response_model=FollowListResponse, tags=["Profiles", "Follow"])
+def get_followers(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum number of items to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    Get list of users that follow a profile.
+    
+    Returns a paginated list of profiles that follow the specified profile.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    # Get followers list
+    rows = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT p.id, p.username, p.first_name, p.last_name, p.avatar_url, p.bio
+            FROM follows f
+            JOIN profiles p ON p.id = f.follower_id
+            WHERE f.following_id = :pid
+            ORDER BY f.created_at DESC
+            LIMIT :limit OFFSET :offset
+        """),
+        {"pid": effective_profile_id, "limit": limit, "offset": offset},
+    ).mappings().all()
+    
+    # Get total count
+    total_count = run_sql(
+        text("set search_path=app,public; SELECT COUNT(*) FROM follows WHERE following_id = :pid"),
+        {"pid": effective_profile_id},
+    ).scalar_one()
+    
+    items = [
+        ProfileSummary(
+            id=r["id"],
+            username=r["username"],
+            first_name=r["first_name"],
+            last_name=r["last_name"],
+            avatar_url=r["avatar_url"],
+            bio=r["bio"],
+        )
+        for r in rows
+    ]
+    
+    return FollowListResponse(items=items, total=total_count)
+
+
+@app.get("/profiles/{profile_id}/follow-status/{target_profile_id}", tags=["Profiles", "Follow"])
+def get_follow_status(
+    profile_id: UUID,
+    target_profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """
+    Check if a profile is following another profile.
+    
+    Returns the follow status and relationship information.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Check if following
+    is_following = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
+        {"fid": effective_profile_id, "tid": target_profile_id},
+    ).fetchone()
+    
+    # Check if being followed (mutual)
+    is_followed_by = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :tid AND following_id = :fid"),
+        {"fid": effective_profile_id, "tid": target_profile_id},
+    ).fetchone()
+    
+    return {
+        "is_following": bool(is_following),
+        "is_followed_by": bool(is_followed_by),
+        "is_mutual": bool(is_following and is_followed_by),
+    }
 
 
 class FeedbackCreate(BaseModel):
