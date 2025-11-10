@@ -1,7 +1,9 @@
 import { EventItem, Category } from "@/types/event";
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE || "/api").replace(
+  /\/$/,
+  ""
+);
 
 export interface ApiEvent {
   id: string;
