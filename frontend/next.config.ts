@@ -1,15 +1,27 @@
 import type { NextConfig } from "next";
 
+const INTERNAL_API_BASE = (process.env.INTERNAL_API_BASE ||
+  "http://127.0.0.1:8000"
+).replace(/\/$/, "");
+
 const nextConfig: NextConfig = {
   images: {
     remotePatterns: [
       {
-        protocol: 'https',
-        hostname: 'images.unsplash.com',
-        port: '',
-        pathname: '/**',
+        protocol: "https",
+        hostname: "images.unsplash.com",
+        port: "",
+        pathname: "/**",
       },
     ],
+  },
+  async rewrites() {
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${INTERNAL_API_BASE}/:path*`,
+      },
+    ];
   },
 };
 
