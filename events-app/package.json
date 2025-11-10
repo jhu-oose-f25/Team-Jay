@@ -16,7 +16,8 @@
     "backend": "cd backend && python api.py",
     "frontend": "cd frontend && npm run dev",
     "fullstack": "./start-fullstack.sh",
-    "ingest": "cd backend && python ingest_ticketmaster.py"
+    "ingest": "cd backend && python ingest_ticketmaster.py",
+    "heroku-postbuild": "npm ci --prefix frontend && npm run build --prefix frontend"
   },
   "keywords": [
     "events",
