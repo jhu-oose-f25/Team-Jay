@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from math import exp
 from typing import Dict, List, Tuple, Optional
@@ -661,17 +662,22 @@ def build_explanations_rich(
         # Filter out unwanted explanations
         excluded_patterns = [
             "Interest match",
+            "Matches:",
             "Near (<2mi)",
             "Mid (2–10mi)",
             "Far (≥10mi)",
             "Late event",
             "Weekend",
             "Close by (distance)",
-            "Soon (time proximity)"
+            "Soon (time proximity)",
+            "Short trip",
+            "Weekend plan",
+            "You liked similar events"
         ]
         contextual = [
             name for name in top 
             if not name.startswith("Interest match")
+            and not name.startswith("Matches:")
             and not any(pattern in name for pattern in excluded_patterns)
         ]
         if contextual:
@@ -690,11 +696,47 @@ def build_explanations_rich(
                     else:
                         reasons.append("Also prefers: " + name)
 
-    # Dedup
+    # Final filter to remove any explanations containing unwanted patterns
+    # Use case-insensitive matching and check for partial matches
+    final_excluded_patterns = [
+        "matches:",  # Matches: Arts, Matches: Music, etc.
+        "short trip",
+        "weekend plan",
+        "you liked similar events",
+        "near (<2mi)",
+        "also prefers: weekend",
+        "also prefers: close by (distance)",
+        "learns you prefer: near (<2mi)",
+        "learns you prefer: weekend",
+        "learns you prefer: close by (distance)",
+        # Also catch standalone patterns that might appear
+        "^weekend$",  # Exact match for "Weekend" only
+        "^close by \\(distance\\)$",  # Exact match for "Close by (distance)" only
+    ]
+    
+    # Dedup and filter
     seen, out = set(), []
     for r in reasons:
         if r not in seen:
-            out.append(r); seen.add(r)
+            # Check if reason contains any excluded pattern (case-insensitive)
+            r_lower = r.lower()
+            should_exclude = False
+            
+            for pattern in final_excluded_patterns:
+                if pattern.startswith("^") and pattern.endswith("$"):
+                    # Exact match pattern (regex)
+                    if re.match(pattern, r_lower):
+                        should_exclude = True
+                        break
+                else:
+                    # Substring match
+                    if pattern in r_lower:
+                        should_exclude = True
+                        break
+            
+            if not should_exclude:
+                out.append(r)
+                seen.add(r)
     return out
 
 
