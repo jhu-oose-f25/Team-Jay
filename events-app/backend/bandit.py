@@ -431,8 +431,47 @@ def recency_score_from_hours(recency_hours: float) -> float:
 
 
 def interest_overlap(profile_vec: Dict[str, float], event_vec: Dict[str, float]) -> float:
-    """Simple dot product over shared slugs (already clamped 0..1 weights)."""
-    return sum(event_vec.get(k, 0.0) * profile_vec.get(k, 0.0) for k in event_vec.keys())
+    """
+    Simple dot product over shared slugs (already clamped 0..1 weights).
+    Handles variations like "art" vs "arts" for matching.
+    """
+    total = 0.0
+    # Normalize slugs for matching (handle singular/plural variations)
+    slug_normalize = {
+        "art": "arts",
+        "arts": "arts",
+        "music": "music",
+        "tech": "tech",
+        "social": "social",
+        "outdoor": "outdoors",
+        "outdoors": "outdoors",
+        "volunteer": "volunteering",
+        "volunteering": "volunteering",
+    }
+    
+    # Create normalized versions of both vectors
+    normalized_profile = {}
+    for k, v in profile_vec.items():
+        normalized_key = slug_normalize.get(k.lower(), k.lower())
+        if normalized_key in normalized_profile:
+            normalized_profile[normalized_key] = max(normalized_profile[normalized_key], v)
+        else:
+            normalized_profile[normalized_key] = v
+    
+    normalized_event = {}
+    for k, v in event_vec.items():
+        normalized_key = slug_normalize.get(k.lower(), k.lower())
+        if normalized_key in normalized_event:
+            normalized_event[normalized_key] = max(normalized_event[normalized_key], v)
+        else:
+            normalized_event[normalized_key] = v
+    
+    # Match on normalized keys
+    for k in normalized_event.keys():
+        if k in normalized_profile:
+            total += normalized_event[k] * normalized_profile[k]
+    
+    return total
 
 
 def fetch_feedback_interest_map(profile_id: UUID) -> Dict[str, float]:
@@ -577,9 +616,7 @@ def build_explanations_rich(
         if c > 0.08:
             contribs.append((slug, c))
     contribs.sort(key=lambda x: x[1], reverse=True)
-    if contribs:
-        top_slugs = [s for s, _ in contribs[:2]]
-        reasons.append("Matches: " + ", ".join(s.title() for s in top_slugs))
+    # Removed "Matches: ..." explanation
 
     # (B) Contextual reasons (unchanged)
     nb_name = _fmt_neighborhood(city, venue_name)
@@ -593,29 +630,13 @@ def build_explanations_rich(
         reasons.append("Happening now")
     elif hrs <= 24:
         reasons.append("Happening today")
-    elif hrs <= 72:
-        reasons.append("Soon (≤3 days)")
-
-    tb = _time_bucket(dt)
-    reasons.append(f"Good for {tb}")
 
     miles = _distance_miles(city, venue_name)
-    if miles < 2:
-        reasons.append("Near you")
-    elif miles < 10:
-        reasons.append("Short trip")
-    else:
-        reasons.append("Worth the trek")
-
-    if dt.weekday() >= 5:
-        reasons.append("Weekend plan")
+    # Removed "Short trip" and "Worth the trek" explanations
+    # Removed "Weekend plan" explanation
 
     # (C) Feedback on interests (unchanged)
-    if fb_interest_map:
-        pos_hits = [slug for slug, e_w in event_vec.items()
-                    if e_w > 0.2 and fb_interest_map.get(slug, 0.0) > 0.25]
-        if pos_hits:
-            reasons.append("You liked similar events")
+    # Removed "You liked similar events" explanation
 
     # (D) Model-driven attribution — NOW includes group-type one-hots + scalar prior
     if theta is not None:
@@ -637,9 +658,37 @@ def build_explanations_rich(
 
         top = [name for name, val in contrib if val > 0][:EXPLAIN_TOP_K]
         # keep contextual + group-type labels; only filter out the generic interest lines
-        contextual = [name for name in top if not name.startswith("Interest match")]
+        # Filter out unwanted explanations
+        excluded_patterns = [
+            "Interest match",
+            "Near (<2mi)",
+            "Mid (2–10mi)",
+            "Far (≥10mi)",
+            "Late event",
+            "Weekend",
+            "Close by (distance)",
+            "Soon (time proximity)"
+        ]
+        contextual = [
+            name for name in top 
+            if not name.startswith("Interest match")
+            and not any(pattern in name for pattern in excluded_patterns)
+        ]
         if contextual:
-            reasons.append("Learns you prefer: " + " · ".join(contextual))
+            # Join with separator, but split if too long to avoid truncation
+            combined = " · ".join(contextual)
+            pref_text = "Learns you prefer: "
+            max_length = 50  # Max length per explanation to avoid truncation
+            
+            if len(pref_text + combined) <= max_length:
+                reasons.append(pref_text + combined)
+            else:
+                # Split into multiple shorter explanations
+                for i, name in enumerate(contextual):
+                    if i == 0:
+                        reasons.append(pref_text + name)
+                    else:
+                        reasons.append("Also prefers: " + name)
 
     # Dedup
     seen, out = set(), []
@@ -665,20 +714,10 @@ def build_explanations(
         if c > 0.05:
             contribs.append((slug, c))
     contribs.sort(key=lambda x: x[1], reverse=True)
-    if contribs:
-        top_slugs = [s for s, _ in contribs[:2]]
-        label = ", ".join(s.title() for s in top_slugs)
-        reasons.append(f"Matches: {label}")
+    # Removed "Matches: ..." explanation
 
     # Feedback reason (if any positive signal overlaps this event)
-    if fb_interest_map:
-        pos_hits = [
-            slug
-            for slug, e_w in event_vec.items()
-            if e_w > 0.2 and fb_interest_map.get(slug, 0.0) > 0.25
-        ]
-        if pos_hits:
-            reasons.append("You liked similar events")
+    # Removed "You liked similar events" explanation
 
     return reasons
 

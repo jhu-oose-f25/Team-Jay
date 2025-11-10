@@ -11,6 +11,7 @@ interface ProfileContextType {
   error: string | null;
   updateInterests: (preferences: InterestPreference[]) => Promise<void>;
   refreshInterests: () => Promise<void>;
+  initializeProfile: () => Promise<void>;
 }
 
 const ProfileContext = createContext<ProfileContextType | undefined>(undefined);
@@ -133,6 +134,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
         error,
         updateInterests,
         refreshInterests,
+        initializeProfile,
       }}
     >
       {children}

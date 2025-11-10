@@ -23,7 +23,7 @@ class CategoryMapper:
     def __init__(self):
         # Define frontend categories (source of truth)
         self.frontend_categories = {
-            "Music", "Arts", "Theatre", "Social", "Sports", "Academic", 
+            "Music", "Arts & Theatre", "Social", "Sports", "Academic", 
             "Film", "Tech", "Volunteering", "Outdoors", "Food", "Other"
         }
         
@@ -31,14 +31,14 @@ class CategoryMapper:
         self.static_mappings = {
             # Ticketmaster mappings
             "Music": "Music",
-            "Arts": "Arts", 
-            "Arts & Theatre": "Theatre",
+            "Arts": "Arts & Theatre", 
+            "Arts & Theatre": "Arts & Theatre",
             "Sports": "Sports",
             "Miscellaneous": "Other",
             
             # Eventbrite mappings (from ingest code)
             "103": "Music",      # Music
-            "105": "Arts",       # Arts & Theatre  
+            "105": "Arts & Theatre",       # Arts & Theatre  
             "104": "Sports",     # Sports & Fitness
             "110": "Tech",       # Technology
             "111": "Social",     # Social
@@ -56,8 +56,7 @@ class CategoryMapper:
         self.classification_keywords = {
             "Film": ["film", "movie", "screening", "cinema", "documentary", "theater"],
             "Music": ["concert", "music", "band", "jazz", "orchestra", "recital", "performance"],
-            "Arts": ["art", "gallery", "exhibition", "museum", "painting", "sculpture"],
-            "Theatre": ["theatre", "theater", "play", "drama", "musical", "stage"],
+            "Arts & Theatre": ["art", "gallery", "exhibition", "museum", "painting", "sculpture", "theatre", "theater", "play", "drama", "musical", "stage"],
             "Academic": ["lecture", "seminar", "workshop", "conference", "research", "study"],
             "Tech": ["technology", "tech", "coding", "programming", "software", "digital"],
             "Social": ["social", "networking", "party", "gathering", "meetup"],

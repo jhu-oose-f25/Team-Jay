@@ -26,8 +26,9 @@ interface EventCardProps {
 
 const categoryEmojis: Record<string, string> = {
   Music: '🎵',
-  Arts: '🎨',
   'Arts & Theatre': '🎭',
+  // Map "Arts" to "Arts & Theatre" emoji for backwards compatibility
+  Arts: '🎭',
   Academic: '🎓',
   Sports: '⚽',
   Volunteering: '🤝',
@@ -40,8 +41,9 @@ const categoryEmojis: Record<string, string> = {
 
 const categoryColors: Record<string, string> = {
   Music: 'bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20',
-  Arts: 'bg-[var(--lavender)]/10 text-[var(--lavender)] border-[var(--lavender)]/20',
   'Arts & Theatre': 'bg-purple-100 text-purple-700 border-purple-200',
+  // Map "Arts" to "Arts & Theatre" styling for backwards compatibility
+  Arts: 'bg-purple-100 text-purple-700 border-purple-200',
   Academic: 'bg-blue-100 text-blue-700 border-blue-200',
   Sports: 'bg-green-100 text-green-700 border-green-200',
   Volunteering: 'bg-[var(--mint)]/10 text-[var(--mint)] border-[var(--mint)]/20',
@@ -342,13 +344,22 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
           {event.explanations && event.explanations.length > 0 && (
             <div className="flex flex-wrap gap-2 mb-4">
               {event.explanations.map((explanation, index) => (
+                <Tooltip key={index}>
+                  <TooltipTrigger asChild>
                 <Badge
-                  key={index}
                   variant="secondary"
-                  className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                      className="text-xs bg-blue-50 text-blue-700 border-blue-200 cursor-help whitespace-normal max-w-full"
+                      title={explanation}
                 >
+                      <span className="inline-block max-w-[250px] line-clamp-2">
                   {explanation}
+                      </span>
                 </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-sm">
+                    <p className="whitespace-normal text-sm">{explanation}</p>
+                  </TooltipContent>
+                </Tooltip>
               ))}
             </div>
           )}

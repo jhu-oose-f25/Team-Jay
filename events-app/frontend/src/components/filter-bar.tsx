@@ -56,8 +56,7 @@ const datePresets = [
 
 const categories: Category[] = [
   "Music",
-  "Arts",
-  "Theatre",
+  "Arts & Theatre",
   "Social",
   "Sports",
   "Academic",
@@ -173,9 +172,9 @@ const getCategoryBadgeStyle = (category: Category) => {
   const colorMap: Record<Category, string> = {
     Music:
       "bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20",
-    Arts: "bg-[var(--lavender)]/15 text-[#6b46c1] border-[var(--lavender)]/25 hover:bg-[var(--lavender)]/25",
-    Theatre:
-      "bg-[#8b5cf6]/10 text-[#7c3aed] border-[#8b5cf6]/20 hover:bg-[#8b5cf6]/20",
+    "Arts & Theatre": "bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200",
+    // Map "Arts" to "Arts & Theatre" styling for backwards compatibility
+    Arts: "bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200",
     Social:
       "bg-[var(--accent)]/15 text-[#b8860b] border-[var(--accent)]/25 hover:bg-[var(--accent)]/25",
     Sports:

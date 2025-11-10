@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
@@ -39,8 +40,8 @@ export function SiteHeader() {
 
           {/* Desktop Actions */}
           <div className="hidden md:flex items-center space-x-4">
-            <Button variant="ghost" className="text-[var(--fg)] hover:bg-[var(--brand)]/10">
-              Create account
+            <Button variant="ghost" className="text-[var(--fg)] hover:bg-[var(--brand)]/10" asChild>
+              <Link href="/signup">Create account</Link>
             </Button>
             <Avatar className="h-8 w-8">
               <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
@@ -73,8 +74,8 @@ export function SiteHeader() {
 
                   {/* Mobile Actions */}
                   <div className="flex flex-col space-y-3">
-                    <Button variant="ghost" className="justify-start">
-                      Create account
+                    <Button variant="ghost" className="justify-start" asChild>
+                      <Link href="/signup">Create account</Link>
                     </Button>
                     <div className="flex items-center space-x-3">
                       <Avatar className="h-8 w-8">
