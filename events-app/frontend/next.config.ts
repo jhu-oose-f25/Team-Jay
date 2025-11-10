@@ -5,6 +5,10 @@ const INTERNAL_API_BASE = (process.env.INTERNAL_API_BASE ||
 ).replace(/\/$/, "");
 
 const nextConfig: NextConfig = {
+  eslint: {
+    // Skip ESLint blocking production builds; lint during CI/dev instead.
+    ignoreDuringBuilds: true,
+  },
   images: {
     remotePatterns: [
       {
