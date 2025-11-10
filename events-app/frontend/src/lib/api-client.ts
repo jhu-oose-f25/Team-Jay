@@ -2,7 +2,10 @@
  * API client for events search with combined filters
  */
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "/api").replace(
+  /\/$/,
+  ""
+);
 
 export interface SearchParams {
   q?: string;
@@ -90,4 +93,3 @@ export function getUserLocation(): Promise<{ lat: number; lon: number }> {
     );
   });
 }
-
