@@ -504,3 +504,110 @@ export async function getFollowStatus(
     throw error;
   }
 }
+
+// User Activity APIs
+export interface UserActivity {
+  profile_id: string;
+  bookmarked: any[];
+  interested: any[];
+  attending: any[];
+  attended: any[];
+}
+
+export async function getUserActivity(profileId: string): Promise<UserActivity> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/activity`
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get user activity: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting user activity:", error);
+    throw error;
+  }
+}
+
+export async function addBookmark(
+  profileId: string,
+  eventId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/bookmarks/${eventId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to bookmark event: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error bookmarking event:", error);
+    throw error;
+  }
+}
+
+export async function removeBookmark(
+  profileId: string,
+  eventId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/bookmarks/${eventId}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to remove bookmark: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error removing bookmark:", error);
+    throw error;
+  }
+}
+
+export async function setAttendance(
+  profileId: string,
+  eventId: string,
+  status: "interested" | "attending" | "attended"
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/attendance/${eventId}?status=${status}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to set attendance: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error setting attendance:", error);
+    throw error;
+  }
+}
