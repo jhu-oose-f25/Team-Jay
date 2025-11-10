@@ -611,3 +611,16 @@ export async function setAttendance(
     throw error;
   }
 }
+
+export async function checkBookmarkStatus(
+  profileId: string,
+  eventId: string
+): Promise<boolean> {
+  try {
+    const activity = await getUserActivity(profileId);
+    return activity.bookmarked.some((event: any) => event.id === eventId);
+  } catch (error) {
+    console.error("Error checking bookmark status:", error);
+    return false;
+  }
+}
