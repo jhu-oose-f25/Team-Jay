@@ -168,13 +168,11 @@ const distances = [
 ];
 
 // Category color mapping for themed badges
-const getCategoryBadgeStyle = (category: Category) => {
+const getCategoryBadgeStyle = (category: Category | "Arts") => {
   const colorMap: Record<Category, string> = {
     Music:
       "bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20",
     "Arts & Theatre": "bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200",
-    // Map "Arts" to "Arts & Theatre" styling for backwards compatibility
-    Arts: "bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200",
     Social:
       "bg-[var(--accent)]/15 text-[#b8860b] border-[var(--accent)]/25 hover:bg-[var(--accent)]/25",
     Sports:
@@ -191,7 +189,9 @@ const getCategoryBadgeStyle = (category: Category) => {
     Other:
       "bg-[var(--muted)]/10 text-[var(--muted)] border-[var(--muted)]/20 hover:bg-[var(--muted)]/20",
   };
-  return colorMap[category];
+  const normalizedCategory: Category =
+    category === "Arts" ? "Arts & Theatre" : category;
+  return colorMap[normalizedCategory] ?? colorMap.Other;
 };
 
 // Date preset color mapping
