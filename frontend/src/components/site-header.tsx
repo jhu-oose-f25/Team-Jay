@@ -2,16 +2,42 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
-import { Menu, Search, User } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Menu, Search, User, LogOut, LogIn, Calendar, Bookmark, Users, Clock } from 'lucide-react';
 import { useSearch } from '@/contexts/search-context';
+import { useProfile } from '@/contexts/profile-context';
 
 export function SiteHeader() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { search, setSearch } = useSearch();
+  const { profileId, initializeProfile } = useProfile();
+  const router = useRouter();
+
+  const handleLogout = () => {
+    localStorage.removeItem('profile_id');
+    router.push('/');
+    router.refresh();
+    // Reinitialize to create a new profile
+    setTimeout(() => {
+      initializeProfile();
+    }, 100);
+  };
+
+  const handleLogin = () => {
+    router.push('/signup');
+  };
 
   return (
     <header className="sticky top-0 z-50 backdrop-blur supports-[backdrop-filter]:bg-white/70 border-b border-border/40">
@@ -40,14 +66,64 @@ export function SiteHeader() {
 
           {/* Desktop Actions */}
           <div className="hidden md:flex items-center space-x-4">
-            <Button variant="ghost" className="text-[var(--fg)] hover:bg-[var(--brand)]/10" asChild>
-              <Link href="/signup">Create account</Link>
-            </Button>
-            <Avatar className="h-8 w-8">
-              <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
-                <User className="h-4 w-4" />
-              </AvatarFallback>
-            </Avatar>
+            {!profileId && (
+              <Button variant="ghost" className="text-[var(--fg)] hover:bg-[var(--brand)]/10" asChild>
+                <Link href="/signup">Create account</Link>
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="outline-none focus:outline-none">
+                  <Avatar className="h-8 w-8 cursor-pointer hover:ring-2 hover:ring-[var(--brand)] transition-all">
+                    <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
+                      <User className="h-4 w-4" />
+                    </AvatarFallback>
+                  </Avatar>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel>My Account</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {profileId ? (
+                  <>
+                    <DropdownMenuItem asChild>
+                      <Link href="/profile/collections" className="flex items-center cursor-pointer">
+                        <Bookmark className="mr-2 h-4 w-4" />
+                        My Collections
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild>
+                      <Link href="/profile/future-events" className="flex items-center cursor-pointer">
+                        <Calendar className="mr-2 h-4 w-4" />
+                        Future Events
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild>
+                      <Link href="/profile/past-events" className="flex items-center cursor-pointer">
+                        <Clock className="mr-2 h-4 w-4" />
+                        Past Events
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild>
+                      <Link href="/profile/friends" className="flex items-center cursor-pointer">
+                        <Users className="mr-2 h-4 w-4" />
+                        Friends
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={handleLogout} className="cursor-pointer">
+                      <LogOut className="mr-2 h-4 w-4" />
+                      Log Out
+                    </DropdownMenuItem>
+                  </>
+                ) : (
+                  <DropdownMenuItem onClick={handleLogin} className="cursor-pointer">
+                    <LogIn className="mr-2 h-4 w-4" />
+                    Log In
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
 
           {/* Mobile Menu */}
@@ -74,17 +150,40 @@ export function SiteHeader() {
 
                   {/* Mobile Actions */}
                   <div className="flex flex-col space-y-3">
-                    <Button variant="ghost" className="justify-start" asChild>
-                      <Link href="/signup">Create account</Link>
-                    </Button>
-                    <div className="flex items-center space-x-3">
-                      <Avatar className="h-8 w-8">
-                        <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
-                          <User className="h-4 w-4" />
-                        </AvatarFallback>
-                      </Avatar>
-                      <span className="text-sm text-muted-foreground">Guest User</span>
-                    </div>
+                    {!profileId && (
+                      <Button variant="ghost" className="justify-start" asChild>
+                        <Link href="/signup">Create account</Link>
+                      </Button>
+                    )}
+                    {profileId ? (
+                      <>
+                        <Link href="/profile/collections" className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm">
+                          <Bookmark className="mr-2 h-4 w-4" />
+                          My Collections
+                        </Link>
+                        <Link href="/profile/future-events" className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm">
+                          <Calendar className="mr-2 h-4 w-4" />
+                          Future Events
+                        </Link>
+                        <Link href="/profile/past-events" className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm">
+                          <Clock className="mr-2 h-4 w-4" />
+                          Past Events
+                        </Link>
+                        <Link href="/profile/friends" className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm">
+                          <Users className="mr-2 h-4 w-4" />
+                          Friends
+                        </Link>
+                        <button onClick={handleLogout} className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm text-left">
+                          <LogOut className="mr-2 h-4 w-4" />
+                          Log Out
+                        </button>
+                      </>
+                    ) : (
+                      <button onClick={handleLogin} className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm text-left">
+                        <LogIn className="mr-2 h-4 w-4" />
+                        Log In
+                      </button>
+                    )}
                   </div>
                 </div>
               </SheetContent>
