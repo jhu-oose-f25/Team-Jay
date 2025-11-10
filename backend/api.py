@@ -20,7 +20,7 @@ try:
         ensure_bandit_state, load_linucb_state,
         build_features_v2, classic_score, linucb_score, build_explanations,
         fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
-        build_explanations_rich, fetch_feedback_grouptype_map
+        build_explanations_rich, fetch_feedback_grouptype_map, feature_dim
     )
 
     from backend.dedupe import get_event_aliases, get_canonical_event
@@ -482,7 +482,7 @@ def list_events_mock(
             "state": "MD",
             "lat": 39.2904 + (i * 0.01),
             "lon": -76.6122 + (i * 0.01),
-            "category": ["Technology", "Arts", "Sports", "Music", "Food"][i % 5],
+            "category": ["Technology", "Arts & Theatre", "Sports", "Music", "Food"][i % 5],
             "provider": "mock",
             "organizer_name": f"Mock Organizer {i+1}",
             "price": None if i % 2 == 0 else f"${10 + i * 5}",
@@ -516,6 +516,8 @@ def list_events(
     categories: Optional[str] = Query(None, description="Filter by categories (comma-separated, e.g., 'Music,Arts,Tech')"),
     noise_levels: Optional[str] = Query(None, description="Filter by noise levels (comma-separated, e.g., 'quiet,medium')"),
     group_types: Optional[str] = Query(None, description="Filter by group types (comma-separated, e.g., 'big_group,family')"),
+    date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
+    date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -527,6 +529,25 @@ def list_events(
 
     logger.info(f"Fetching real events from database - page {page}, size {page_size}")
     now = datetime.now(timezone.utc)
+    
+    # Parse date filters
+    date_start_dt = None
+    date_end_dt = None
+    if date_start:
+        try:
+            date_start_dt = datetime.fromisoformat(date_start.replace('Z', '+00:00'))
+            if date_start_dt.tzinfo is None:
+                date_start_dt = date_start_dt.replace(tzinfo=timezone.utc)
+        except Exception as e:
+            logger.warning(f"Invalid date_start format: {date_start}, error: {e}")
+    
+    if date_end:
+        try:
+            date_end_dt = datetime.fromisoformat(date_end.replace('Z', '+00:00'))
+            if date_end_dt.tzinfo is None:
+                date_end_dt = date_end_dt.replace(tzinfo=timezone.utc)
+        except Exception as e:
+            logger.warning(f"Invalid date_end format: {date_end}, error: {e}")
     
     # Parse categories (comma-separated)
     category_list = []
@@ -546,6 +567,14 @@ def list_events(
         # Build total count query with optional category and noise level filters
         where_conditions = ["e.start_at > :now"]
         count_params = {"now": now}
+        
+        # Add date range filters
+        if date_start_dt:
+            where_conditions.append("e.end_at >= :date_start")
+            count_params["date_start"] = date_start_dt
+        if date_end_dt:
+            where_conditions.append("e.start_at <= :date_end")
+            count_params["date_end"] = date_end_dt
         
         if category_list:
             # Build OR conditions for multiple categories (partial match)
@@ -616,6 +645,14 @@ def list_events(
             # Build filter conditions for categories and noise levels
             filters = []
             params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
+            
+            # Add date range filters
+            if date_start_dt:
+                filters.append("e.end_at >= :date_start")
+                params["date_start"] = date_start_dt
+            if date_end_dt:
+                filters.append("e.start_at <= :date_end")
+                params["date_end"] = date_end_dt
             
             if category_list:
                 category_conditions = " OR ".join([
@@ -713,6 +750,14 @@ def list_events(
         # Build filter conditions for categories and noise levels
         score_filters = []
         base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
+        
+        # Add date range filters
+        if date_start_dt:
+            score_filters.append("e.end_at >= :date_start")
+            base_params["date_start"] = date_start_dt
+        if date_end_dt:
+            score_filters.append("e.start_at <= :date_end")
+            base_params["date_end"] = date_end_dt
         
         if category_list:
             category_conditions = " OR ".join([
@@ -1361,7 +1406,7 @@ def get_interests_mock():
         InterestOut(id=uuid4(), slug="music", name="Music", description="Concerts, festivals, live performances", icon="🎵", color="#FF6B6B"),
         InterestOut(id=uuid4(), slug="sports", name="Sports", description="Games, matches, fitness events", icon="⚽", color="#4ECDC4"),
         InterestOut(id=uuid4(), slug="food", name="Food & Drink", description="Restaurants, tastings, food festivals", icon="🍽️", color="#45B7D1"),
-        InterestOut(id=uuid4(), slug="arts", name="Arts & Culture", description="Museums, galleries, theater", icon="🎨", color="#96CEB4"),
+        InterestOut(id=uuid4(), slug="arts", name="Arts & Theatre", description="Art exhibitions, galleries, theatre, and cultural events", icon="🎭", color="#4ECDC4"),
         InterestOut(id=uuid4(), slug="technology", name="Technology", description="Tech meetups, conferences, workshops", icon="💻", color="#FFEAA7"),
         InterestOut(id=uuid4(), slug="outdoors", name="Outdoors", description="Hiking, parks, outdoor activities", icon="🌲", color="#DDA0DD")
     ]
@@ -1646,6 +1691,85 @@ def unfollow_user(
         raise HTTPException(status_code=500, detail=f"Failed to unfollow user: {str(e)}")
 
 
+@app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
+def get_following_activity(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    limit: int = Query(20, ge=1, le=100, description="Number of activities to return"),
+):
+    """
+    Get activity from users that the profile is following.
+    Returns aggregated activity including:
+    - Events followed users are interested in
+    - Events followed users are attending
+    - Events followed users have bookmarked
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    now = datetime.now(timezone.utc)
+    
+    # Get activity from followed users
+    # This includes: bookmarks, interested events, attending events
+    activity = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT DISTINCT
+                p.id AS user_id,
+                p.username,
+                p.first_name,
+                p.last_name,
+                p.avatar_url,
+                e.id AS event_id,
+                e.title,
+                e.start_at,
+                e.end_at,
+                e.url,
+                c.name AS category,
+                e.venue_name,
+                e.city,
+                e.state,
+                e.provider,
+                e.organizer_name,
+                e.group_type,
+                e.noise_level,
+                CASE
+                    WHEN b.id IS NOT NULL THEN 'bookmarked'
+                    WHEN a.status = 'interested' THEN 'interested'
+                    WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
+                    WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
+                    ELSE 'unknown'
+                END AS activity_type,
+                COALESCE(b.created_at, a.created_at) AS activity_at
+            FROM follows f
+            JOIN profiles p ON p.id = f.following_id
+            LEFT JOIN bookmarks b ON b.profile_id = p.id
+            LEFT JOIN attendance a ON a.profile_id = p.id
+            LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE f.follower_id = :pid
+              AND e.id IS NOT NULL
+            ORDER BY activity_at DESC, e.start_at ASC
+            LIMIT :limit
+        """),
+        {"pid": effective_profile_id, "now": now, "limit": limit},
+    ).mappings().all()
+    
+    return {
+        "profile_id": str(effective_profile_id),
+        "activities": [dict(r) for r in activity],
+        "total": len(activity),
+    }
+
+
 @app.get("/profiles/{profile_id}/following", response_model=FollowListResponse, tags=["Profiles", "Follow"])
 def get_following(
     profile_id: UUID,
@@ -1793,6 +1917,302 @@ def get_follow_status(
         "is_followed_by": bool(is_followed_by),
         "is_mutual": bool(is_following and is_followed_by),
     }
+
+
+# === User Activity Endpoints ===
+@app.get("/profiles/{profile_id}/activity", tags=["Profiles", "Activity"])
+def get_user_activity(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """
+    Get a user's activity including:
+    - Bookmarked events
+    - Events they're interested in
+    - Events they're attending
+    - Events they've attended
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    now = datetime.now(timezone.utc)
+    
+    # Get bookmarked events
+    bookmarked_events = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                   c.name AS category, e.venue_name, e.city, e.state,
+                   e.provider, e.organizer_name, e.group_type, e.noise_level,
+                   b.created_at AS bookmarked_at
+            FROM bookmarks b
+            JOIN events e ON e.id = b.event_id
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE b.profile_id = :pid
+            ORDER BY b.created_at DESC
+        """),
+        {"pid": effective_profile_id},
+    ).mappings().all()
+    
+    # Get interested events (status = 'interested')
+    interested_events = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                   c.name AS category, e.venue_name, e.city, e.state,
+                   e.provider, e.organizer_name, e.group_type, e.noise_level,
+                   a.status, a.created_at AS marked_at
+            FROM attendance a
+            JOIN events e ON e.id = a.event_id
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE a.profile_id = :pid AND a.status = 'interested'
+            ORDER BY e.start_at ASC
+        """),
+        {"pid": effective_profile_id},
+    ).mappings().all()
+    
+    # Get attending events (status = 'attending', future events)
+    attending_events = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                   c.name AS category, e.venue_name, e.city, e.state,
+                   e.provider, e.organizer_name, e.group_type, e.noise_level,
+                   a.status, a.created_at AS marked_at
+            FROM attendance a
+            JOIN events e ON e.id = a.event_id
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
+            ORDER BY e.start_at ASC
+        """),
+        {"pid": effective_profile_id, "now": now},
+    ).mappings().all()
+    
+    # Get attended events (status = 'attended' or past events with status = 'attending')
+    attended_events = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                   c.name AS category, e.venue_name, e.city, e.state,
+                   e.provider, e.organizer_name, e.group_type, e.noise_level,
+                   a.status, a.created_at AS marked_at
+            FROM attendance a
+            JOIN events e ON e.id = a.event_id
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE a.profile_id = :pid 
+              AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
+            ORDER BY e.start_at DESC
+        """),
+        {"pid": effective_profile_id, "now": now},
+    ).mappings().all()
+    
+    return {
+        "profile_id": str(effective_profile_id),
+        "bookmarked": [dict(r) for r in bookmarked_events],
+        "interested": [dict(r) for r in interested_events],
+        "attending": [dict(r) for r in attending_events],
+        "attended": [dict(r) for r in attended_events],
+    }
+
+
+@app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
+def get_following_activity(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    limit: int = Query(20, ge=1, le=100, description="Number of activities to return"),
+):
+    """
+    Get activity from users that the profile is following.
+    Returns aggregated activity including:
+    - Events followed users are interested in
+    - Events followed users are attending
+    - Events followed users have bookmarked
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    now = datetime.now(timezone.utc)
+    
+    # Get activity from followed users
+    # This includes: bookmarks, interested events, attending events
+    activity = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT DISTINCT
+                p.id AS user_id,
+                p.username,
+                p.first_name,
+                p.last_name,
+                p.avatar_url,
+                e.id AS event_id,
+                e.title,
+                e.start_at,
+                e.end_at,
+                e.url,
+                c.name AS category,
+                e.venue_name,
+                e.city,
+                e.state,
+                e.provider,
+                e.organizer_name,
+                e.group_type,
+                e.noise_level,
+                CASE
+                    WHEN b.id IS NOT NULL THEN 'bookmarked'
+                    WHEN a.status = 'interested' THEN 'interested'
+                    WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
+                    WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
+                    ELSE 'unknown'
+                END AS activity_type,
+                COALESCE(b.created_at, a.created_at) AS activity_at
+            FROM follows f
+            JOIN profiles p ON p.id = f.following_id
+            LEFT JOIN bookmarks b ON b.profile_id = p.id
+            LEFT JOIN attendance a ON a.profile_id = p.id
+            LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
+            LEFT JOIN categories c ON c.id = e.category_id
+            WHERE f.follower_id = :pid
+              AND e.id IS NOT NULL
+            ORDER BY activity_at DESC, e.start_at ASC
+            LIMIT :limit
+        """),
+        {"pid": effective_profile_id, "now": now, "limit": limit},
+    ).mappings().all()
+    
+    return {
+        "profile_id": str(effective_profile_id),
+        "activities": [dict(r) for r in activity],
+        "total": len(activity),
+    }
+
+
+# === Bookmarks and Attendance Endpoints ===
+@app.post("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
+def add_bookmark(
+    profile_id: UUID,
+    event_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Bookmark an event for a user"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile and event exist
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    event_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+        {"eid": event_id},
+    ).fetchone()
+    if not event_check:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    
+    # Add bookmark (upsert)
+    try:
+        run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO bookmarks (id, profile_id, event_id, created_at)
+                VALUES (gen_random_uuid(), :pid, :eid, now())
+                ON CONFLICT (profile_id, event_id) DO NOTHING
+            """),
+            {"pid": effective_profile_id, "eid": event_id},
+        )
+        return {"message": "Event bookmarked successfully", "profile_id": str(effective_profile_id), "event_id": str(event_id)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to bookmark event: {str(e)}")
+
+
+@app.delete("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
+def remove_bookmark(
+    profile_id: UUID,
+    event_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Remove a bookmark for a user"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    result = run_sql(
+        text("""
+            set search_path=app,public;
+            DELETE FROM bookmarks
+            WHERE profile_id = :pid AND event_id = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    )
+    
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Bookmark not found")
+    
+    return {"message": "Bookmark removed successfully", "profile_id": str(effective_profile_id), "event_id": str(event_id)}
+
+
+@app.post("/profiles/{profile_id}/attendance/{event_id}", status_code=200, tags=["Profiles", "Attendance"])
+def set_attendance(
+    profile_id: UUID,
+    event_id: UUID,
+    status: str = Query(..., description="Attendance status: 'interested', 'attending', or 'attended'"),
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Set attendance status for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    if status not in ['interested', 'attending', 'attended']:
+        raise HTTPException(status_code=400, detail="Status must be 'interested', 'attending', or 'attended'")
+    
+    # Verify profile and event exist
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    event_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+        {"eid": event_id},
+    ).fetchone()
+    if not event_check:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    
+    # Upsert attendance
+    try:
+        run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO attendance (id, profile_id, event_id, status, created_at, updated_at)
+                VALUES (gen_random_uuid(), :pid, :eid, :status, now(), now())
+                ON CONFLICT (profile_id, event_id)
+                DO UPDATE SET status = EXCLUDED.status, updated_at = now()
+            """),
+            {"pid": effective_profile_id, "eid": event_id, "status": status},
+        )
+        return {"message": f"Attendance set to '{status}'", "profile_id": str(effective_profile_id), "event_id": str(event_id), "status": status}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to set attendance: {str(e)}")
 
 
 class FeedbackCreate(BaseModel):

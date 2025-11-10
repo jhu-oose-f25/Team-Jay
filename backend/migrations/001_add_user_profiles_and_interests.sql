@@ -97,7 +97,7 @@ CREATE TRIGGER update_feedback_updated_at BEFORE UPDATE ON app.feedback FOR EACH
 -- Insert default interests
 INSERT INTO app.interests (name, slug, description, icon, color) VALUES
 ('Music', 'music', 'Concerts, festivals, and musical events', '🎵', '#FF6B6B'),
-('Arts', 'arts', 'Art exhibitions, galleries, and cultural events', '🎨', '#4ECDC4'),
+('Arts & Theatre', 'arts', 'Art exhibitions, galleries, theatre, and cultural events', '🎭', '#4ECDC4'),
 ('Volunteering', 'volunteering', 'Community service and volunteer opportunities', '🤝', '#45B7D1'),
 ('Tech', 'tech', 'Technology meetups, conferences, and workshops', '💻', '#96CEB4'),
 ('Social', 'social', 'Networking events, parties, and social gatherings', '👥', '#FFEAA7'),

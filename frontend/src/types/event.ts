@@ -1,7 +1,6 @@
 export type Category =
   | "Music"
-  | "Arts"
-  | "Theatre"
+  | "Arts & Theatre"
   | "Social"
   | "Sports"
   | "Academic"

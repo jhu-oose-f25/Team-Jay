@@ -22,7 +22,7 @@
     "addressShort": "Mount Vernon",
     "city": "Baltimore",
     "distanceMiles": 0.8,
-    "categories": ["Arts", "Outdoors"],
+    "categories": ["Arts & Theatre", "Outdoors"],
     "popularity": 72,
     "reasonBlurb": "New this week · Free event"
   },
@@ -89,7 +89,7 @@
     "addressShort": "Station North",
     "city": "Baltimore",
     "distanceMiles": 1.8,
-    "categories": ["Arts"],
+    "categories": ["Arts & Theatre"],
     "thumbnailUrl": "https://images.unsplash.com/photo-1489599808417-0b4b0b5a0b5b?w=400&h=225&fit=crop",
     "popularity": 55,
     "reasonBlurb": "Limited seating · Advance tickets required"
@@ -117,7 +117,7 @@
     "addressShort": "Waverly",
     "city": "Baltimore",
     "distanceMiles": 2.3,
-    "categories": ["Social", "Arts"],
+    "categories": ["Social", "Arts & Theatre"],
     "popularity": 38,
     "reasonBlurb": "Monthly meeting · New members welcome"
   },
@@ -144,7 +144,7 @@
     "addressShort": "Highlandtown",
     "city": "Baltimore",
     "distanceMiles": 2.7,
-    "categories": ["Arts", "Social"],
+    "categories": ["Arts & Theatre", "Social"],
     "popularity": 52,
     "reasonBlurb": "Sign up required · 5-minute slots"
   },
@@ -184,7 +184,7 @@
     "addressShort": "Canton",
     "city": "Baltimore",
     "distanceMiles": 2.0,
-    "categories": ["Arts", "Social"],
+    "categories": ["Arts & Theatre", "Social"],
     "popularity": 58,
     "reasonBlurb": "No experience needed · Partner not required"
   },
@@ -224,7 +224,7 @@
     "addressShort": "Fells Point",
     "city": "Baltimore",
     "distanceMiles": 1.4,
-    "categories": ["Arts", "Social"],
+    "categories": ["Arts & Theatre", "Social"],
     "thumbnailUrl": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&h=225&fit=crop",
     "popularity": 66,
     "reasonBlurb": "18+ only · Two-drink minimum"
@@ -238,7 +238,7 @@
     "addressShort": "Station North",
     "city": "Baltimore",
     "distanceMiles": 1.9,
-    "categories": ["Arts", "Volunteering"],
+    "categories": ["Arts & Theatre", "Volunteering"],
     "popularity": 43,
     "reasonBlurb": "All skill levels · Supplies provided"
   },
@@ -264,7 +264,7 @@
     "addressShort": "Mount Vernon",
     "city": "Baltimore",
     "distanceMiles": 0.9,
-    "categories": ["Arts", "Outdoors"],
+    "categories": ["Arts & Theatre", "Outdoors"],
     "thumbnailUrl": "https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=400&h=225&fit=crop",
     "popularity": 54,
     "reasonBlurb": "Camera not required · Phone photography welcome"
@@ -331,7 +331,7 @@
     "addressShort": "Hampden",
     "city": "Baltimore",
     "distanceMiles": 2.8,
-    "categories": ["Arts", "Social"],
+    "categories": ["Arts & Theatre", "Social"],
     "thumbnailUrl": "https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=400&h=225&fit=crop",
     "popularity": 65,
     "reasonBlurb": "Local vendors · Unique crafts"
@@ -345,7 +345,7 @@
     "addressShort": "Mount Vernon",
     "city": "Baltimore",
     "distanceMiles": 0.7,
-    "categories": ["Arts", "Volunteering"],
+    "categories": ["Arts & Theatre", "Volunteering"],
     "popularity": 42,
     "reasonBlurb": "Free admission · Discussion follows"
   },

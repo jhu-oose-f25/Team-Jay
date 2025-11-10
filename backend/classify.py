@@ -23,7 +23,7 @@ LLM_RETRIES   = int(os.getenv("EVENT_LLM_RETRIES", "2"))
 OLLAMA_HOST   = os.getenv("OLLAMA_HOST", "http://localhost:11434") # change if remote
 
 _ALLOWED = ["big_group", "small_group", "family", "date_night", "solo"]
-_CATEGORY_ALLOWED = ["Music", "Arts", "Theatre", "Social", "Sports", "Academic", "Film", "Tech", "Volunteering", "Outdoors", "Food", "Other"]
+_CATEGORY_ALLOWED = ["Music", "Arts & Theatre", "Social", "Sports", "Academic", "Film", "Tech", "Volunteering", "Outdoors", "Food", "Other"]
 _NOISE_LEVEL_ALLOWED = ["quiet", "medium", "loud"]
 
 # ── Heuristic fallback (fast, cheap) ──────────────────────────────────────────
@@ -225,10 +225,8 @@ def _heuristic_category(ev: Dict) -> Tuple[str, float, str]:
         return "Music", 0.70, "heuristic-v1"
     if any(k in text_blob for k in ["film", "movie", "screening", "cinema", "documentary"]):
         return "Film", 0.75, "heuristic-v1"
-    if any(k in text_blob for k in ["play", "theatre", "theater", "drama", "musical", "broadway", "stage"]):
-        return "Theatre", 0.70, "heuristic-v1"
-    if any(k in text_blob for k in ["art", "gallery", "exhibition", "museum", "painting", "sculpture", "visual"]):
-        return "Arts", 0.70, "heuristic-v1"
+    if any(k in text_blob for k in ["art", "gallery", "exhibition", "museum", "painting", "sculpture", "visual", "theatre", "theater", "drama", "play", "musical", "broadway", "stage"]):
+        return "Arts & Theatre", 0.70, "heuristic-v1"
     if any(k in text_blob for k in ["sports", "game", "match", "tournament", "athletic", "championship", "league"]):
         return "Sports", 0.75, "heuristic-v1"
     if any(k in text_blob for k in ["lecture", "seminar", "academic", "research", "conference", "symposium", "workshop", "talk"]):
@@ -265,7 +263,7 @@ def _category_prompt_and_hash(payload: Dict) -> tuple[str, str, str]:
         f"{_CATEGORY_ALLOWED}. Return strict JSON: "
         "{\"category\":\"<one of the allowed>\",\"confidence\":0..1}. "
         "Use title/description as cues. Be specific: classify music events as 'Music', "
-        "film screenings as 'Film', theatre as 'Theatre', art exhibits as 'Arts', etc. "
+        "film screenings as 'Film', theatre and art exhibits as 'Arts & Theatre', etc. "
         "Only use 'Academic' for lectures/seminars/workshops. "
         "Only use 'Other' if nothing else fits."
     )
