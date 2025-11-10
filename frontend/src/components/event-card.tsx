@@ -1,16 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Image from 'next/image';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Bookmark, Info, MapPin, Clock, Navigation } from 'lucide-react';
+import { Bookmark, Info, MapPin, Clock, Navigation, Loader2 } from 'lucide-react';
 import { EventItem } from '@/types/event';
 import { FeedbackWidget } from './feedback-widget';
 import { useProfile } from '@/contexts/profile-context';
+import { addBookmark, removeBookmark, checkBookmarkStatus } from '@/lib/api';
 import dynamic from 'next/dynamic';
 
 // Dynamically import EventsMap to avoid SSR issues
@@ -56,11 +57,50 @@ const categoryColors: Record<string, string> = {
 
 export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
   const [isBookmarked, setIsBookmarked] = useState(false);
+  const [isBookmarkLoading, setIsBookmarkLoading] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
   
   // Check if event has location data
   const hasLocation = event.venue?.latitude && event.venue?.longitude;
+
+  // Load bookmark status on mount
+  useEffect(() => {
+    if (profileId && event.id) {
+      const loadBookmarkStatus = async () => {
+        try {
+          const bookmarked = await checkBookmarkStatus(profileId, event.id);
+          setIsBookmarked(bookmarked);
+        } catch (error) {
+          console.error('Failed to load bookmark status:', error);
+        }
+      };
+      loadBookmarkStatus();
+    }
+  }, [profileId, event.id]);
+
+  const handleBookmarkToggle = async () => {
+    if (!profileId) {
+      // If not logged in, could redirect to login or show a message
+      return;
+    }
+
+    setIsBookmarkLoading(true);
+    try {
+      if (isBookmarked) {
+        await removeBookmark(profileId, event.id);
+        setIsBookmarked(false);
+      } else {
+        await addBookmark(profileId, event.id);
+        setIsBookmarked(true);
+      }
+    } catch (error) {
+      console.error('Failed to toggle bookmark:', error);
+      // Optionally show an error message to the user
+    } finally {
+      setIsBookmarkLoading(false);
+    }
+  };
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -201,12 +241,12 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                           {event.venue?.name && (
                             <p className="font-medium">{event.venue.name}</p>
                           )}
-                          {event.venue?.addressLine1 && (
-                            <p className="text-gray-600">{event.venue.addressLine1}</p>
+                          {event.venue?.address && (
+                            <p className="text-gray-600">{event.venue.address}</p>
                           )}
-                          {(event.venue?.city || event.venue?.state || event.venue?.postalCode) && (
+                          {(event.venue?.city || event.venue?.state || event.venue?.zipCode) && (
                             <p className="text-gray-600">
-                              {[event.venue?.city, event.venue?.state, event.venue?.postalCode]
+                              {[event.venue?.city, event.venue?.state, event.venue?.zipCode]
                                 .filter(Boolean)
                                 .join(', ')}
                             </p>
@@ -395,18 +435,34 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
               </TooltipContent>
             </Tooltip>
 
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-[var(--brand)] p-1 h-auto focus-ring"
-              onClick={() => setIsBookmarked(!isBookmarked)}
-              aria-pressed={isBookmarked}
-              aria-label={isBookmarked ? "Remove from bookmarks" : "Add to bookmarks"}
-            >
-              <Bookmark
-                className={`w-4 h-4 ${isBookmarked ? 'fill-[var(--brand)] text-[var(--brand)]' : ''}`}
-              />
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground hover:text-[var(--brand)] p-1 h-auto focus-ring"
+                  onClick={handleBookmarkToggle}
+                  disabled={isBookmarkLoading || !profileId}
+                  aria-pressed={isBookmarked}
+                  aria-label={isBookmarked ? "Remove from bookmarks" : "Add to bookmarks"}
+                >
+                  {isBookmarkLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Bookmark
+                      className={`w-4 h-4 ${isBookmarked ? 'fill-[var(--brand)] text-[var(--brand)]' : ''}`}
+                    />
+                  )}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {!profileId 
+                  ? "Log in to bookmark events"
+                  : isBookmarked 
+                    ? "Remove from My Collections" 
+                    : "Add to My Collections"}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </CardContent>
       </article>
