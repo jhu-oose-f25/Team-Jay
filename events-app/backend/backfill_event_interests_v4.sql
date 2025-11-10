@@ -22,6 +22,12 @@ SELECT
                  WHEN i.slug = 'social' THEN 0.7
                  ELSE 0.0 END
 
+        -- Arts category also gets arts + social interests (combine with Arts & Theatre)
+        WHEN c.name = 'Arts' THEN
+            CASE WHEN i.slug = 'arts' THEN 1.0
+                 WHEN i.slug = 'social' THEN 0.7
+                 ELSE 0.0 END
+
         -- Sports gets outdoors + social interests
         WHEN c.name = 'Sports' THEN
             CASE WHEN i.slug = 'outdoors' THEN 1.0
@@ -47,6 +53,11 @@ AND CASE
              ELSE 0.0 END
 
     WHEN c.name = 'Arts & Theatre' THEN
+        CASE WHEN i.slug = 'arts' THEN 1.0
+             WHEN i.slug = 'social' THEN 0.7
+             ELSE 0.0 END
+
+    WHEN c.name = 'Arts' THEN
         CASE WHEN i.slug = 'arts' THEN 1.0
              WHEN i.slug = 'social' THEN 0.7
              ELSE 0.0 END
