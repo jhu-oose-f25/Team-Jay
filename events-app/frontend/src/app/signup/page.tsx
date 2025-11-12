@@ -7,11 +7,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Loader2, Mail, User, Lock, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Loader2, Mail, User, Lock, CheckCircle2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import { useProfile } from '@/contexts/profile-context';
-import { SocialLoginButtons } from '@/components/social-login-buttons';
 import { createUserAccount, validateUserPassword } from '@/lib/firebase-auth-email';
+import { PasswordRequirements } from '@/components/password-requirements';
 
 export default function SignupPage() {
   const router = useRouter();
@@ -25,6 +25,7 @@ export default function SignupPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -50,8 +51,26 @@ export default function SignupPage() {
     // Password validation
     if (!formData.password.trim()) {
       newErrors.password = 'Password is required';
-    } else if (formData.password.length < 6) {
-      newErrors.password = 'Password must be at least 6 characters';
+    } else {
+      const password = formData.password;
+      const requirements: string[] = [];
+      
+      if (password.length < 6) {
+        requirements.push('at least 6 characters');
+      }
+      if (!/[a-z]/.test(password)) {
+        requirements.push('a lowercase letter');
+      }
+      if (!/[A-Z]/.test(password)) {
+        requirements.push('an uppercase letter');
+      }
+      if (!/[0-9]/.test(password)) {
+        requirements.push('a number');
+      }
+      
+      if (requirements.length > 0) {
+        newErrors.password = `Password must contain ${requirements.join(', ')}`;
+      }
     }
 
     setErrors(newErrors);
@@ -241,16 +260,32 @@ export default function SignupPage() {
                       <Lock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
                       <Input
                         id="password"
-                        type="password"
+                        type={showPassword ? 'text' : 'password'}
                         placeholder="••••••••"
                         value={formData.password}
                         onChange={(e) => handleChange('password', e.target.value)}
-                        className={`pl-10 ${errors.password ? 'border-red-500' : ''}`}
+                        className={`pl-10 pr-10 ${errors.password ? 'border-red-500' : ''}`}
                         disabled={isLoading}
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 transform -translate-y-1/2 text-muted-foreground hover:text-foreground focus:outline-none"
+                        tabIndex={-1}
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
                     </div>
                     {errors.password && (
                       <p className="text-sm text-red-500">{errors.password}</p>
+                    )}
+                    {/* Show password requirements when user is typing */}
+                    {formData.password.length > 0 && (
+                      <PasswordRequirements password={formData.password} />
                     )}
                   </div>
 
@@ -276,29 +311,6 @@ export default function SignupPage() {
                     </Link>
                   </div>
                 </form>
-
-                {/* Social Login Buttons Below */}
-                <div className="space-y-4">
-                  <div className="relative">
-                    <div className="absolute inset-0 flex items-center">
-                      <span className="w-full border-t" />
-                    </div>
-                    <div className="relative flex justify-center text-xs uppercase">
-                      <span className="bg-background px-2 text-muted-foreground">
-                        Or continue with
-                      </span>
-                    </div>
-                  </div>
-
-                  <SocialLoginButtons
-                    onSuccess={() => {
-                      setSuccess(true);
-                    }}
-                    onError={(err) => {
-                      setError(err);
-                    }}
-                  />
-                </div>
               </>
           )}
         </CardContent>

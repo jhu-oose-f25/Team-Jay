@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getAuth, Auth, GoogleAuthProvider, FacebookAuthProvider, OAuthProvider } from 'firebase/auth';
+import { getAuth, Auth } from 'firebase/auth';
 
 // Firebase configuration
 // Values from Firebase Console → Project Settings → General → Your apps
@@ -23,19 +23,6 @@ if (getApps().length === 0) {
 
 // Initialize Firebase Auth
 export const auth: Auth = getAuth(app);
-
-// Auth providers
-export const googleProvider = new GoogleAuthProvider();
-export const facebookProvider = new FacebookAuthProvider();
-export const appleProvider = new OAuthProvider('apple.com');
-
-// Configure providers
-googleProvider.addScope('email');
-googleProvider.addScope('profile');
-facebookProvider.addScope('email');
-facebookProvider.addScope('public_profile');
-appleProvider.addScope('email');
-appleProvider.addScope('name');
 
 export default app;
 
