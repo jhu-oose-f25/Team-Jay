@@ -20,38 +20,38 @@ def print_section(title: str):
 def create_test_user(username: str, email: str, interests: list):
     """Create a test user with interests"""
     print(f"\nCreating user: {username} ({email})")
-    
-    # Create profile
-    response = requests.post(
-        f"{BASE_URL}/profiles",
-        json={
+        
+        # Create profile
+        response = requests.post(
+            f"{BASE_URL}/profiles",
+            json={
             "username": username,
             "email": email
-        }
-    )
-    
+            }
+        )
+        
     if response.status_code != 201:
         print(f"  ✗ Failed to create profile: {response.status_code}")
         print(f"  Error: {response.text}")
         return None
     
-    profile = response.json()
-    profile_id = profile["id"]
-    print(f"  ✓ Created profile: {profile_id}")
-    
-    # Set interests
+            profile = response.json()
+            profile_id = profile["id"]
+            print(f"  ✓ Created profile: {profile_id}")
+            
+            # Set interests
     if interests:
         interest_items = [{"slug": slug, "weight": 0.8} for slug in interests]
-        response = requests.put(
-            f"{BASE_URL}/profiles/{profile_id}/interests",
-            json={"items": interest_items}
-        )
-        
-        if response.status_code == 200:
+            response = requests.put(
+                f"{BASE_URL}/profiles/{profile_id}/interests",
+                json={"items": interest_items}
+            )
+            
+            if response.status_code == 200:
             print(f"  ✓ Set interests: {', '.join(interests)}")
-        else:
-            print(f"  ⚠ Failed to set interests: {response.status_code}")
-    
+            else:
+                print(f"  ⚠ Failed to set interests: {response.status_code}")
+            
     return profile_id
 
 def main():

@@ -59,18 +59,33 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       
       if (storedProfileId) {
         setProfileId(storedProfileId);
+        let validProfileId = storedProfileId;
         // Load profile details, interests and user preferences
         try {
           const profileData = await getProfile(storedProfileId);
           setProfile(profileData);
-        } catch (err) {
-          console.error('Failed to load profile details:', err);
+        } catch (err: any) {
+          // If profile doesn't exist (404), clear invalid profile ID from localStorage
+          if (err?.status === 404 || err?.message?.includes('404') || err?.message?.includes('Not Found')) {
+            // Profile doesn't exist - silently clear invalid profile ID
+            localStorage.removeItem('profile_id');
+            setProfileId(null);
+            validProfileId = null; // Don't try to load user interests for invalid profile
+          } else {
+            console.error('Failed to load profile details:', err);
+          }
           // Continue without profile details
         }
-        await Promise.all([
-          loadInterests(),
-          loadUserInterests(storedProfileId)
-        ]);
+        
+        // Load interests and user preferences (only if profile is valid)
+        if (validProfileId) {
+          await Promise.all([
+            loadInterests(),
+            loadUserInterests(validProfileId)
+          ]);
+        } else {
+          await loadInterests();
+        }
       } else {
         // Don't auto-create profile - user must sign up/login
         // Just load interests for the app
