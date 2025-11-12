@@ -1911,36 +1911,40 @@ def get_profile_interests(
     """
     [B4] Get user's interest preferences.
     """
-    # Use real database data (database is working again)
-    logger.info(f"Fetching real profile interests for profile {profile_id}")
-        
-    header_profile_id = _validate_profile_id_header(x_profile_id)
-    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    try:
+        # Use real database data (database is working again)
+        logger.info(f"Fetching real profile interests for profile {profile_id}")
+            
+        header_profile_id = _validate_profile_id_header(x_profile_id)
+        effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            SELECT i.id, i.slug, i.name, ui.weight
-            FROM user_interests ui
-            JOIN interests i ON i.id = ui.interest_id
-            WHERE ui.profile_id = :pid
-            ORDER BY ui.weight DESC, i.name
-            """
-        ),
-        {"pid": effective_profile_id},
-    ).mappings().all()
+        rows = run_sql(
+            text(
+                """
+                set search_path=app,public;
+                SELECT i.id, i.slug, i.name, ui.weight
+                FROM user_interests ui
+                JOIN interests i ON i.id = ui.interest_id
+                WHERE ui.profile_id = :pid
+                ORDER BY ui.weight DESC, i.name
+                """
+            ),
+            {"pid": effective_profile_id},
+        ).mappings().all()
 
-    interests = [
-        UserInterestOut(
-            id=r["id"],
-            slug=r["slug"] or "",
-            name=r["name"],
-            weight=float(r["weight"]),
-        )
-        for r in rows
-    ]
-    return UserInterestsResponse(interests=interests)
+        interests = [
+            UserInterestOut(
+                id=r["id"],
+                slug=r["slug"] or "",
+                name=r["name"],
+                weight=float(r["weight"]),
+            )
+            for r in rows
+        ]
+        return UserInterestsResponse(interests=interests)
+    except Exception as e:
+        logger.error(f"Error fetching profile interests: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch profile interests: {str(e)}")
 
 
 # === Follow/Following Endpoints ===
