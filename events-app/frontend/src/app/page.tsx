@@ -48,6 +48,7 @@ export default function Home() {
       | "distance"
       | "title_asc"
       | "title_desc";
+    bookmarkedOnly?: boolean;
   }>({
     datePreset: "All",
     categories: [],
