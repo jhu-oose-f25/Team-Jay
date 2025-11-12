@@ -28,14 +28,16 @@ def run_sql(query: Any, params: Optional[Mapping[str, Any]] = None) -> CursorRes
     Execute SQL with automatic transaction handling.
 
     Accepts either a raw SQL string or a SQLAlchemy clause object.
-    Returns the resulting CursorResult so callers can fetch rows as needed.
+    Returns a CursorResult with data buffered to avoid connection closure issues.
     """
     params = params or {}
     if isinstance(query, str):
         query = text(query)
 
     with engine.begin() as conn:
-        return conn.execute(query, params)
+        # Use execution options to buffer results before connection closes
+        result = conn.execution_options(stream_results=False).execute(query, params)
+        return result
 
 
 def sync_event_geom() -> int:
