@@ -64,9 +64,15 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
   // Check if event has location data
   const hasLocation = event.venue?.latitude && event.venue?.longitude;
 
-  // Load bookmark status on mount
+  // Helper function to check if a string is a valid UUID format
+  const isValidUUID = (str: string): boolean => {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    return uuidRegex.test(str);
+  };
+
+  // Load bookmark status on mount (only for real events with UUIDs, not mock data)
   useEffect(() => {
-    if (profileId && event.id) {
+    if (profileId && event.id && isValidUUID(event.id)) {
       const loadBookmarkStatus = async () => {
         try {
           const bookmarked = await checkBookmarkStatus(profileId, event.id);
@@ -82,6 +88,12 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
   const handleBookmarkToggle = async () => {
     if (!profileId) {
       // If not logged in, could redirect to login or show a message
+      return;
+    }
+
+    // Only allow bookmarking for real events with UUIDs (not mock data)
+    if (!isValidUUID(event.id)) {
+      console.warn('Cannot bookmark mock data events');
       return;
     }
 
@@ -384,22 +396,13 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
           {event.explanations && event.explanations.length > 0 && (
             <div className="flex flex-wrap gap-2 mb-4">
               {event.explanations.map((explanation, index) => (
-                <Tooltip key={index}>
-                  <TooltipTrigger asChild>
                 <Badge
+                  key={index}
                   variant="secondary"
-                      className="text-xs bg-blue-50 text-blue-700 border-blue-200 cursor-help whitespace-normal max-w-full"
-                      title={explanation}
+                  className="text-xs bg-blue-50 text-blue-700 border-blue-200 whitespace-normal break-words max-w-full"
                 >
-                      <span className="inline-block max-w-[250px] line-clamp-2">
                   {explanation}
-                      </span>
                 </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-sm">
-                    <p className="whitespace-normal text-sm">{explanation}</p>
-                  </TooltipContent>
-                </Tooltip>
               ))}
             </div>
           )}

@@ -7,7 +7,7 @@ from sqlalchemy.engine import CursorResult, Engine
 # Prefer environment variable so deployments can override without code changes.
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://postgres.aqaptkkmbmxrecosltfw:team-jay12345%21@aws-1-us-east-2.pooler.supabase.com:5432/postgres?sslmode=require",
+    "postgresql://postgres.aqaptkkmbmxrecosltfw:team-jay12345%21@aws-1-us-east-2.pooler.supabase.com:6543/postgres?sslmode=require",  # Port 6543 for transaction mode
 )
 
 # Shared SQLAlchemy engine reused across the backend.
@@ -15,11 +15,11 @@ DATABASE_URL = os.getenv(
 engine: Engine = create_engine(
     DATABASE_URL, 
     connect_args={"sslmode": "require"},
-    pool_size=2,         # Reduced for Supabase limits
-    max_overflow=3,      # Reduced overflow
+    pool_size=1,         # Minimal pool size for Supabase limits
+    max_overflow=1,      # Minimal overflow
     pool_pre_ping=True,  # Validate connections before use
-    pool_recycle=1800,   # Recycle connections every 30 minutes
-    pool_timeout=30,     # Timeout after 30 seconds
+    pool_recycle=300,    # Recycle connections every 5 minutes
+    pool_timeout=20,     # Timeout after 20 seconds
 )
 
 
@@ -29,6 +29,10 @@ def run_sql(query: Any, params: Optional[Mapping[str, Any]] = None) -> CursorRes
 
     Accepts either a raw SQL string or a SQLAlchemy clause object.
     Returns a CursorResult with data buffered to avoid connection closure issues.
+    
+    IMPORTANT: For SELECT queries, you must fetch all data while the connection is open.
+    Use .fetchall() or iterate over the result immediately after calling run_sql,
+    or use the result within the same scope to avoid "cursor already closed" errors.
     """
     params = params or {}
     if isinstance(query, str):

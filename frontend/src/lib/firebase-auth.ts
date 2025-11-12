@@ -7,16 +7,29 @@ import {
   User,
   AuthCredential
 } from 'firebase/auth';
-import { auth, googleProvider, facebookProvider, appleProvider } from './firebase';
+import { auth, googleProvider, facebookProvider, appleProvider, isFirebaseEnabled } from './firebase';
 import { authenticateOAuth } from './api';
 import { useRouter } from 'next/navigation';
+
+/**
+ * Check if Firebase is enabled and throw if not
+ */
+function ensureFirebaseEnabled() {
+  if (!isFirebaseEnabled || !auth || !googleProvider || !facebookProvider || !appleProvider) {
+    throw new Error(
+      'Firebase is not configured. Please set NEXT_PUBLIC_FIREBASE_API_KEY, ' +
+      'NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, and NEXT_PUBLIC_FIREBASE_PROJECT_ID environment variables.'
+    );
+  }
+}
 
 /**
  * Sign in with Google using Firebase
  */
 export async function signInWithGoogleFirebase(): Promise<User> {
+  ensureFirebaseEnabled();
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    const result = await signInWithPopup(auth!, googleProvider!);
     return result.user;
   } catch (error: any) {
     console.error('Firebase Google sign-in error:', error);
@@ -28,8 +41,9 @@ export async function signInWithGoogleFirebase(): Promise<User> {
  * Sign in with Facebook using Firebase
  */
 export async function signInWithFacebookFirebase(): Promise<User> {
+  ensureFirebaseEnabled();
   try {
-    const result = await signInWithPopup(auth, facebookProvider);
+    const result = await signInWithPopup(auth!, facebookProvider!);
     return result.user;
   } catch (error: any) {
     console.error('Firebase Facebook sign-in error:', error);
@@ -41,8 +55,9 @@ export async function signInWithFacebookFirebase(): Promise<User> {
  * Sign in with Apple using Firebase
  */
 export async function signInWithAppleFirebase(): Promise<User> {
+  ensureFirebaseEnabled();
   try {
-    const result = await signInWithPopup(auth, appleProvider);
+    const result = await signInWithPopup(auth!, appleProvider!);
     return result.user;
   } catch (error: any) {
     console.error('Firebase Apple sign-in error:', error);
