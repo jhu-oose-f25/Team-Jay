@@ -2771,7 +2771,8 @@ def check_bookmark(
         {"pid": effective_profile_id, "eid": event_id},
     ).fetchone()
     
-    return {"is_bookmarked": bookmark is not None}
+    bookmark_exists = bookmark is not None
+    return {"is_bookmarked": bookmark_exists}
 
 
 @app.delete("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
