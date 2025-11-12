@@ -138,7 +138,7 @@ export async function fetchEventsFromAPI(
           "Content-Type": "application/json",
         },
         // Add timeout to prevent hanging requests
-        signal: AbortSignal.timeout(10000), // 10 second timeout
+        signal: AbortSignal.timeout(30000), // 30 second timeout (increased from 10s)
       }
     );
 
@@ -158,7 +158,17 @@ export async function fetchEventsFromAPI(
       total: apiResponse.total,
       totalPages: apiResponse.total_pages,
     };
-  } catch (error) {
+  } catch (error: any) {
+    // Handle timeout errors specifically
+    if (error.name === 'TimeoutError' || error.message?.includes('timeout') || error.message?.includes('timed out')) {
+      console.error("Events API request timed out:", error);
+      throw new Error("Request timed out. The server may be slow or unavailable. Please try again.");
+    }
+    // Handle network errors
+    if (error.name === 'TypeError' && error.message?.includes('Failed to fetch')) {
+      console.error("Network error fetching events:", error);
+      throw new Error("Network error. Please check your connection and ensure the backend server is running.");
+    }
     console.error("Error fetching events from API:", error);
     throw error;
   }
@@ -262,10 +272,19 @@ export async function authenticateOAuth(
     });
 
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(
-        errorData.detail || `Failed to authenticate with ${provider}: ${response.status} ${response.statusText}`
-      );
+      let errorMessage = `Failed to authenticate with ${provider}: ${response.status} ${response.statusText}`;
+      try {
+        const errorData = await response.json();
+        errorMessage = errorData.detail || errorData.message || errorMessage;
+      } catch {
+        // If response is not JSON, use status text
+        if (response.status === 404) {
+          errorMessage = `Authentication endpoint not found. Please check if the backend is running.`;
+        } else if (response.status === 401) {
+          errorMessage = `Authentication failed. Please check your credentials.`;
+        }
+      }
+      throw new Error(errorMessage);
     }
 
     return await response.json();
@@ -280,14 +299,19 @@ export async function getProfile(profileId: string): Promise<ProfileDetails> {
     const response = await fetch(`${API_BASE_URL}/profiles/${profileId}`);
 
     if (!response.ok) {
-      throw new Error(
+      const error = new Error(
         `Failed to get profile: ${response.status} ${response.statusText}`
-      );
+      ) as Error & { status?: number };
+      error.status = response.status;
+      throw error;
     }
 
     return await response.json();
   } catch (error) {
-    console.error("Error getting profile:", error);
+    // Only log non-404 errors (404 means profile doesn't exist, which is expected)
+    if ((error as any)?.status !== 404) {
+      console.error("Error getting profile:", error);
+    }
     throw error;
   }
 }
@@ -460,6 +484,19 @@ export interface FollowStatus {
   is_following: boolean;
   is_followed_by: boolean;
   is_mutual: boolean;
+  has_pending_request?: boolean;
+}
+
+export interface FollowRequest {
+  request_id: string;
+  profile: ProfileSummary;
+  status: string;
+  created_at?: string;
+}
+
+export interface FollowRequestsResponse {
+  items: FollowRequest[];
+  total: number;
 }
 
 export async function followUser(
@@ -485,6 +522,88 @@ export async function followUser(
     }
   } catch (error) {
     console.error("Error following user:", error);
+    throw error;
+  }
+}
+
+export async function approveFollowRequest(
+  profileId: string,
+  requestId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/follow-requests/${requestId}/approve`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to approve follow request: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error approving follow request:", error);
+    throw error;
+  }
+}
+
+export async function rejectFollowRequest(
+  profileId: string,
+  requestId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/follow-requests/${requestId}/reject`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to reject follow request: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error rejecting follow request:", error);
+    throw error;
+  }
+}
+
+export async function getFollowRequests(
+  profileId: string,
+  type: "received" | "sent" = "received"
+): Promise<FollowRequestsResponse> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/follow-requests?type=${type}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get follow requests: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting follow requests:", error);
     throw error;
   }
 }
@@ -523,17 +642,29 @@ export async function getFollowing(
 ): Promise<FollowListResponse> {
   try {
     const response = await fetch(
-      `${API_BASE_URL}/profiles/${profileId}/following?limit=${limit}&offset=${offset}`
+      `${API_BASE_URL}/profiles/${profileId}/following?limit=${limit}&offset=${offset}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
     );
 
     if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
       throw new Error(
-        `Failed to get following list: ${response.status} ${response.statusText}`
+        errorData.detail || `Failed to get following list: ${response.status} ${response.statusText}`
       );
     }
 
     return await response.json();
-  } catch (error) {
+  } catch (error: any) {
+    // Handle network errors
+    if (error.name === 'TypeError' && error.message?.includes('Failed to fetch')) {
+      console.error("Network error getting following list:", error);
+      throw new Error("Network error. Please check your connection and ensure the backend server is running.");
+    }
     console.error("Error getting following list:", error);
     throw error;
   }
@@ -546,17 +677,29 @@ export async function getFollowers(
 ): Promise<FollowListResponse> {
   try {
     const response = await fetch(
-      `${API_BASE_URL}/profiles/${profileId}/followers?limit=${limit}&offset=${offset}`
+      `${API_BASE_URL}/profiles/${profileId}/followers?limit=${limit}&offset=${offset}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
     );
 
     if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
       throw new Error(
-        `Failed to get followers list: ${response.status} ${response.statusText}`
+        errorData.detail || `Failed to get followers list: ${response.status} ${response.statusText}`
       );
     }
 
     return await response.json();
-  } catch (error) {
+  } catch (error: any) {
+    // Handle network errors
+    if (error.name === 'TypeError' && error.message?.includes('Failed to fetch')) {
+      console.error("Network error getting followers list:", error);
+      throw new Error("Network error. Please check your connection and ensure the backend server is running.");
+    }
     console.error("Error getting followers list:", error);
     throw error;
   }
@@ -584,6 +727,72 @@ export async function getFollowStatus(
   }
 }
 
+export async function searchUsers(
+  query: string,
+  profileId?: string,
+  limit: number = 20
+): Promise<FollowListResponse> {
+  try {
+    // Validate query before making request
+    const trimmedQuery = query?.trim() || "";
+    if (trimmedQuery.length < 1) {
+      return { items: [], total: 0 };
+    }
+
+    const headers: HeadersInit = {
+      "Content-Type": "application/json",
+    };
+
+    // Include profile ID in header to exclude current user from results
+    // Note: Backend expects x-profile-id header (lowercase with hyphens)
+    if (profileId) {
+      headers["x-profile-id"] = profileId;
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/search?q=${encodeURIComponent(trimmedQuery)}&limit=${limit}`,
+      {
+        method: "GET",
+        headers,
+      }
+    );
+
+    if (!response.ok) {
+      // Try to get error details from response
+      let errorMessage = `Failed to search users: ${response.status} ${response.statusText}`;
+      try {
+        const errorData = await response.json();
+        if (errorData.detail) {
+          if (Array.isArray(errorData.detail)) {
+            errorMessage = errorData.detail.map((e: any) => e.msg || e).join(", ");
+          } else {
+            errorMessage = errorData.detail;
+          }
+        }
+      } catch {
+        // If response is not JSON, use status text
+      }
+      
+      // Don't throw error for validation errors (422) with empty query - just return empty results
+      if (response.status === 422 && trimmedQuery.length < 1) {
+        return { items: [], total: 0 };
+      }
+      
+      throw new Error(errorMessage);
+    }
+
+    return await response.json();
+  } catch (error: any) {
+    // Handle network errors
+    if (error.name === 'TypeError' && error.message?.includes('Failed to fetch')) {
+      console.error("Network error searching users:", error);
+      throw new Error("Network error. Please check your connection and ensure the backend server is running.");
+    }
+    console.error("Error searching users:", error);
+    throw error;
+  }
+}
+
 // User Activity APIs
 export interface UserActivity {
   profile_id: string;
@@ -595,9 +804,12 @@ export interface UserActivity {
 
 export async function getUserActivity(profileId: string): Promise<UserActivity> {
   try {
-    const response = await fetch(
-      `${API_BASE_URL}/profiles/${profileId}/activity`
-    );
+    const response = await fetch(`${API_BASE_URL}/profiles/${profileId}/activity`, {
+      method: "GET",
+      headers: {
+        "Content-Type": "application/json",
+      },
+    });
 
     if (!response.ok) {
       throw new Error(
