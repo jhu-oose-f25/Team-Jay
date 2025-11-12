@@ -73,7 +73,17 @@ export default function UserProfilePage() {
           currentUserId ? getFollowStatus(currentUserId, userId) : Promise.resolve(null),
         ]);
 
-        setProfile(profileData);
+        const sanitizedProfile: ProfileData = {
+          id: profileData.id,
+          username: profileData.username ?? 'Unknown user',
+          first_name: profileData.first_name ?? undefined,
+          last_name: profileData.last_name ?? undefined,
+          email: profileData.email ?? undefined,
+          bio: (profileData as any)?.bio ?? undefined,
+          avatar_url: profileData.avatar_url ?? undefined,
+        };
+
+        setProfile(sanitizedProfile);
         setFollowStatus(followStatusData);
 
         // Only load activity if following (approved)
