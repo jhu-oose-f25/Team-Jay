@@ -1,87 +1,140 @@
-'use client';
+"use client";
 
-import { useState, useEffect } from 'react';
-import Image from 'next/image';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Bookmark, Info, MapPin, Clock, Navigation, Loader2 } from 'lucide-react';
-import { EventItem } from '@/types/event';
-import { FeedbackWidget } from './feedback-widget';
-import { useProfile } from '@/contexts/profile-context';
-import { addBookmark, removeBookmark, checkBookmarkStatus } from '@/lib/api';
-import dynamic from 'next/dynamic';
+import { useState, useEffect } from "react";
+import Image from "next/image";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  Bookmark,
+  Info,
+  MapPin,
+  Clock,
+  Navigation,
+  Loader2,
+} from "lucide-react";
+import { EventItem } from "@/types/event";
+import { FeedbackWidget } from "./feedback-widget";
+import { useProfile } from "@/contexts/profile-context";
+import { addBookmark, removeBookmark, checkBookmarkStatus } from "@/lib/api";
+import dynamic from "next/dynamic";
 
 // Dynamically import EventsMap to avoid SSR issues
-const EventsMap = dynamic(() => import('./events-map').then(mod => ({ default: mod.EventsMap })), {
-  ssr: false,
-  loading: () => <div className="h-[300px] bg-gray-100 animate-pulse rounded-lg" />
-});
+const EventsMap = dynamic(
+  () => import("./events-map").then((mod) => ({ default: mod.EventsMap })),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[300px] bg-gray-100 animate-pulse rounded-lg" />
+    ),
+  }
+);
 
 interface EventCardProps {
   event: EventItem;
   onFeedbackSubmitted?: () => void;
+  onBookmarkChange?: (eventId: string, isBookmarked: boolean) => void;
+  initialBookmarkStatus?: boolean;
 }
 
 const categoryEmojis: Record<string, string> = {
-  Music: '🎵',
-  'Arts & Theatre': '🎭',
+  Music: "🎵",
+  "Arts & Theatre": "🎭",
   // Map "Arts" to "Arts & Theatre" emoji for backwards compatibility
-  Arts: '🎭',
-  Academic: '🎓',
-  Sports: '⚽',
-  Volunteering: '🤝',
-  Tech: '💻',
-  Social: '🗣️',
-  Outdoors: '🌿',
-  Miscellaneous: '📋',
-  Other: '⭐'
+  Arts: "🎭",
+  Academic: "🎓",
+  Sports: "⚽",
+  Volunteering: "🤝",
+  Tech: "💻",
+  Social: "🗣️",
+  Outdoors: "🌿",
+  Miscellaneous: "📋",
+  Other: "⭐",
 };
 
 const categoryColors: Record<string, string> = {
-  Music: 'bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20',
-  'Arts & Theatre': 'bg-purple-100 text-purple-700 border-purple-200',
+  Music: "bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20",
+  "Arts & Theatre": "bg-purple-100 text-purple-700 border-purple-200",
   // Map "Arts" to "Arts & Theatre" styling for backwards compatibility
-  Arts: 'bg-purple-100 text-purple-700 border-purple-200',
-  Academic: 'bg-blue-100 text-blue-700 border-blue-200',
-  Sports: 'bg-green-100 text-green-700 border-green-200',
-  Volunteering: 'bg-[var(--mint)]/10 text-[var(--mint)] border-[var(--mint)]/20',
-  Tech: 'bg-blue-100 text-blue-700 border-blue-200',
-  Social: 'bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20',
-  Outdoors: 'bg-green-100 text-green-700 border-green-200',
-  Miscellaneous: 'bg-gray-100 text-gray-700 border-gray-200',
-  Other: 'bg-gray-100 text-gray-700 border-gray-200'
+  Arts: "bg-purple-100 text-purple-700 border-purple-200",
+  Academic: "bg-blue-100 text-blue-700 border-blue-200",
+  Sports: "bg-green-100 text-green-700 border-green-200",
+  Volunteering:
+    "bg-[var(--mint)]/10 text-[var(--mint)] border-[var(--mint)]/20",
+  Tech: "bg-blue-100 text-blue-700 border-blue-200",
+  Social:
+    "bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20",
+  Outdoors: "bg-green-100 text-green-700 border-green-200",
+  Miscellaneous: "bg-gray-100 text-gray-700 border-gray-200",
+  Other: "bg-gray-100 text-gray-700 border-gray-200",
 };
 
-export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
-  const [isBookmarked, setIsBookmarked] = useState(false);
+export function EventCard({
+  event,
+  onFeedbackSubmitted,
+  onBookmarkChange,
+  initialBookmarkStatus,
+}: EventCardProps) {
+  const [isBookmarked, setIsBookmarked] = useState(
+    initialBookmarkStatus ?? false
+  );
   const [isBookmarkLoading, setIsBookmarkLoading] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
-  
+
   // Check if event has location data
   const hasLocation = event.venue?.latitude && event.venue?.longitude;
 
-  // Load bookmark status on mount
+  // Helper function to check if a string is a valid UUID format
+  const isValidUUID = (str: string): boolean => {
+    const uuidRegex =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    return uuidRegex.test(str);
+  };
+
+  // Load bookmark status on mount (only for real events with UUIDs, not mock data)
+  // Skip if initialBookmarkStatus was provided
   useEffect(() => {
-    if (profileId && event.id) {
+    if (initialBookmarkStatus !== undefined) {
+      // Status already provided, no need to fetch
+      return;
+    }
+
+    if (profileId && event.id && isValidUUID(event.id)) {
       const loadBookmarkStatus = async () => {
         try {
           const bookmarked = await checkBookmarkStatus(profileId, event.id);
           setIsBookmarked(bookmarked);
         } catch (error) {
-          console.error('Failed to load bookmark status:', error);
+          console.error("Failed to load bookmark status:", error);
         }
       };
       loadBookmarkStatus();
     }
-  }, [profileId, event.id]);
+  }, [profileId, event.id, initialBookmarkStatus]);
 
   const handleBookmarkToggle = async () => {
     if (!profileId) {
       // If not logged in, could redirect to login or show a message
+      return;
+    }
+
+    // Only allow bookmarking for real events with UUIDs (not mock data)
+    if (!isValidUUID(event.id)) {
+      console.warn("Cannot bookmark mock data events");
       return;
     }
 
@@ -90,12 +143,14 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
       if (isBookmarked) {
         await removeBookmark(profileId, event.id);
         setIsBookmarked(false);
+        onBookmarkChange?.(event.id, false);
       } else {
         await addBookmark(profileId, event.id);
         setIsBookmarked(true);
+        onBookmarkChange?.(event.id, true);
       }
     } catch (error) {
-      console.error('Failed to toggle bookmark:', error);
+      console.error("Failed to toggle bookmark:", error);
       // Optionally show an error message to the user
     } finally {
       setIsBookmarkLoading(false);
@@ -107,11 +162,11 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
     const now = new Date();
 
     // Format time
-    const time = date.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
+    const time = date.toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
       hour12: true,
-      timeZone: 'America/New_York' // Baltimore timezone
+      timeZone: "America/New_York", // Baltimore timezone
     });
 
     // Get start of current week (Monday)
@@ -128,30 +183,30 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
 
     // If event is within current week (Monday to Sunday), show day of week
     if (date >= startOfWeek && date <= endOfWeek) {
-      const dayOfWeek = date.toLocaleDateString('en-US', { 
-        weekday: 'long',
-        timeZone: 'America/New_York'
+      const dayOfWeek = date.toLocaleDateString("en-US", {
+        weekday: "long",
+        timeZone: "America/New_York",
       });
       return `${dayOfWeek} • ${time}`;
     } else {
       // For events outside current week, show full date
-      const fullDate = date.toLocaleDateString('en-US', {
-        month: 'numeric',
-        day: 'numeric',
-        year: 'numeric',
-        timeZone: 'America/New_York'
+      const fullDate = date.toLocaleDateString("en-US", {
+        month: "numeric",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "America/New_York",
       });
       return `${fullDate} • ${time}`;
     }
   };
 
   const formatDistance = (miles?: number) => {
-    if (!miles) return '';
+    if (!miles) return "";
     return `${miles.toFixed(1)} mi`;
   };
 
   const getCategoryEmoji = (categories: string[]) => {
-    return categoryEmojis[categories[0]] || '⭐';
+    return categoryEmojis[categories[0]] || "⭐";
   };
 
   const getCategoryColor = (category: string) => {
@@ -204,10 +259,8 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
 
           {/* Meta Row */}
           <div className="flex items-center text-sm text-muted-foreground mb-3">
-            <span className="font-medium">
-              {event.venue?.name}
-            </span>
-            {((event.venue?.addressShort || event.venue?.city)) && (
+            <span className="font-medium">{event.venue?.name}</span>
+            {(event.venue?.addressShort || event.venue?.city) && (
               <>
                 <span className="mx-2">·</span>
                 <span className="flex items-center">
@@ -236,19 +289,29 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                     <div className="space-y-4">
                       {/* Address Information */}
                       <div className="bg-gray-50 p-4 rounded-lg">
-                        <h4 className="font-semibold text-sm text-gray-700 mb-2">Location</h4>
+                        <h4 className="font-semibold text-sm text-gray-700 mb-2">
+                          Location
+                        </h4>
                         <div className="space-y-1 text-sm">
                           {event.venue?.name && (
                             <p className="font-medium">{event.venue.name}</p>
                           )}
                           {event.venue?.address && (
-                            <p className="text-gray-600">{event.venue.address}</p>
-                          )}
-                          {(event.venue?.city || event.venue?.state || event.venue?.zipCode) && (
                             <p className="text-gray-600">
-                              {[event.venue?.city, event.venue?.state, event.venue?.zipCode]
+                              {event.venue.address}
+                            </p>
+                          )}
+                          {(event.venue?.city ||
+                            event.venue?.state ||
+                            event.venue?.zipCode) && (
+                            <p className="text-gray-600">
+                              {[
+                                event.venue?.city,
+                                event.venue?.state,
+                                event.venue?.zipCode,
+                              ]
                                 .filter(Boolean)
-                                .join(', ')}
+                                .join(", ")}
                             </p>
                           )}
                           {event.distanceMiles && (
@@ -259,31 +322,38 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                           )}
                         </div>
                       </div>
-                      
+
                       {/* Map */}
                       <div className="h-[400px] rounded-lg overflow-hidden border">
                         <EventsMap
-                          items={[{
-                            id: event.id,
-                            lat: event.venue!.latitude!,
-                            lon: event.venue!.longitude!,
-                            title: event.title,
-                            venue_name: event.venue?.name,
-                            start_time: event.startAt
-                          }]}
-                          center={[event.venue!.latitude!, event.venue!.longitude!]}
+                          items={[
+                            {
+                              id: event.id,
+                              lat: event.venue!.latitude!,
+                              lon: event.venue!.longitude!,
+                              title: event.title,
+                              venue_name: event.venue?.name,
+                              start_time: event.startAt,
+                            },
+                          ]}
+                          center={[
+                            event.venue!.latitude!,
+                            event.venue!.longitude!,
+                          ]}
                           zoom={15}
                           height={400}
                         />
                       </div>
-                      
+
                       {/* Action Buttons */}
                       <div className="flex gap-2">
                         <Button
                           className="flex-1"
                           onClick={() => {
-                            const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${event.venue!.latitude},${event.venue!.longitude}`;
-                            window.open(googleMapsUrl, '_blank');
+                            const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${
+                              event.venue!.latitude
+                            },${event.venue!.longitude}`;
+                            window.open(googleMapsUrl, "_blank");
                           }}
                         >
                           <Navigation className="w-4 h-4 mr-2" />
@@ -292,8 +362,10 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                         <Button
                           variant="outline"
                           onClick={() => {
-                            const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${event.venue!.latitude},${event.venue!.longitude}`;
-                            window.open(googleMapsUrl, '_blank');
+                            const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${
+                              event.venue!.latitude
+                            },${event.venue!.longitude}`;
+                            window.open(googleMapsUrl, "_blank");
                           }}
                         >
                           <MapPin className="w-4 h-4 mr-2" />
@@ -329,18 +401,28 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
               <div className="flex items-center">
                 <span>by {event.organizer.name}</span>
                 {event.organizer.verified && (
-                  <Badge variant="outline" className="ml-2 text-xs bg-green-50 text-green-700 border-green-200">
+                  <Badge
+                    variant="outline"
+                    className="ml-2 text-xs bg-green-50 text-green-700 border-green-200"
+                  >
                     ✓ Verified
                   </Badge>
                 )}
               </div>
               {event.provider && (
-                <Badge variant="outline" className="text-xs bg-blue-50 text-blue-700 border-blue-200">
-                  {event.provider === 'ticketmaster' ? '🎫 Ticketmaster' :
-                   event.provider === 'eventbrite' ? '🎪 Eventbrite' :
-                   event.provider === 'jhu_events' ? '🎓 JHU Events' :
-                   event.provider === 'baltimore_city' ? '🏛️ Baltimore City' :
-                   event.provider}
+                <Badge
+                  variant="outline"
+                  className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                >
+                  {event.provider === "ticketmaster"
+                    ? "🎫 Ticketmaster"
+                    : event.provider === "eventbrite"
+                    ? "🎪 Eventbrite"
+                    : event.provider === "jhu_events"
+                    ? "🎓 JHU Events"
+                    : event.provider === "baltimore_city"
+                    ? "🏛️ Baltimore City"
+                    : event.provider}
                 </Badge>
               )}
             </div>
@@ -350,8 +432,12 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
           {event.price && (
             <div className="flex items-center justify-between text-sm mb-3">
               <div className="flex items-center gap-3">
-                <span className={`font-medium ${event.price.isFree ? 'text-green-600' : 'text-[var(--fg)]'}`}>
-                  {event.price.isFree ? 'Free' : `$${event.price.amount}`}
+                <span
+                  className={`font-medium ${
+                    event.price.isFree ? "text-green-600" : "text-[var(--fg)]"
+                  }`}
+                >
+                  {event.price.isFree ? "Free" : `$${event.price.amount}`}
                 </span>
                 {event.currentAttendees && event.maxAttendees && (
                   <span className="text-muted-foreground">
@@ -384,22 +470,13 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
           {event.explanations && event.explanations.length > 0 && (
             <div className="flex flex-wrap gap-2 mb-4">
               {event.explanations.map((explanation, index) => (
-                <Tooltip key={index}>
-                  <TooltipTrigger asChild>
                 <Badge
+                  key={index}
                   variant="secondary"
-                      className="text-xs bg-blue-50 text-blue-700 border-blue-200 cursor-help whitespace-normal max-w-full"
-                      title={explanation}
+                  className="text-xs bg-blue-50 text-blue-700 border-blue-200 whitespace-normal break-words max-w-full"
                 >
-                      <span className="inline-block max-w-[250px] line-clamp-2">
                   {explanation}
-                      </span>
                 </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-sm">
-                    <p className="whitespace-normal text-sm">{explanation}</p>
-                  </TooltipContent>
-                </Tooltip>
               ))}
             </div>
           )}
@@ -407,8 +484,8 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
           {/* Feedback Widget */}
           {profileId && (
             <div className="mb-4">
-              <FeedbackWidget 
-                event={event} 
+              <FeedbackWidget
+                event={event}
                 profileId={profileId}
                 onFeedbackSubmitted={onFeedbackSubmitted}
               />
@@ -444,23 +521,29 @@ export function EventCard({ event, onFeedbackSubmitted }: EventCardProps) {
                   onClick={handleBookmarkToggle}
                   disabled={isBookmarkLoading || !profileId}
                   aria-pressed={isBookmarked}
-                  aria-label={isBookmarked ? "Remove from bookmarks" : "Add to bookmarks"}
+                  aria-label={
+                    isBookmarked ? "Remove from bookmarks" : "Add to bookmarks"
+                  }
                 >
                   {isBookmarkLoading ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <Bookmark
-                      className={`w-4 h-4 ${isBookmarked ? 'fill-[var(--brand)] text-[var(--brand)]' : ''}`}
+                      className={`w-4 h-4 ${
+                        isBookmarked
+                          ? "fill-[var(--brand)] text-[var(--brand)]"
+                          : ""
+                      }`}
                     />
                   )}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {!profileId 
+                {!profileId
                   ? "Log in to bookmark events"
-                  : isBookmarked 
-                    ? "Remove from My Collections" 
-                    : "Add to My Collections"}
+                  : isBookmarked
+                  ? "Remove from My Collections"
+                  : "Add to My Collections"}
               </TooltipContent>
             </Tooltip>
           </div>

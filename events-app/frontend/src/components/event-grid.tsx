@@ -7,9 +7,11 @@ interface EventGridProps {
   items: EventItem[];
   isLoading?: boolean;
   onFeedbackSubmitted?: () => void;
+  onBookmarkChange?: (eventId: string, isBookmarked: boolean) => void;
+  initialBookmarkStatus?: boolean;
 }
 
-export function EventGrid({ items, isLoading = false, onFeedbackSubmitted }: EventGridProps) {
+export function EventGrid({ items, isLoading = false, onFeedbackSubmitted, onBookmarkChange, initialBookmarkStatus }: EventGridProps) {
   if (isLoading && items.length === 0) {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -41,6 +43,8 @@ export function EventGrid({ items, isLoading = false, onFeedbackSubmitted }: Eve
           key={event.id} 
           event={event} 
           onFeedbackSubmitted={onFeedbackSubmitted}
+          onBookmarkChange={onBookmarkChange}
+          initialBookmarkStatus={initialBookmarkStatus}
         />
       ))}
     </div>

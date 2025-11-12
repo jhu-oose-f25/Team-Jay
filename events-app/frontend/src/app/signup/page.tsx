@@ -26,6 +26,7 @@ export default function SignupPage() {
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [isEmailAlreadyInUse, setIsEmailAlreadyInUse] = useState(false);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -81,6 +82,7 @@ export default function SignupPage() {
     e.preventDefault();
     setError(null);
     setSuccess(false);
+    setIsEmailAlreadyInUse(false);
 
     if (!validateForm()) {
       return;
@@ -146,8 +148,10 @@ export default function SignupPage() {
       
       // Handle Firebase authentication errors
       if (err.code === 'auth/email-already-in-use') {
-        errorMessage = 'This email is already registered. Please sign in instead.';
+        errorMessage = 'This email is already registered.';
+        setIsEmailAlreadyInUse(true);
       } else if (err.code === 'auth/invalid-email') {
+        setIsEmailAlreadyInUse(false);
         errorMessage = 'Please enter a valid email address.';
       } else if (err.code === 'auth/weak-password') {
         errorMessage = 'Password is too weak. Please use a stronger password (at least 6 characters).';
@@ -156,12 +160,19 @@ export default function SignupPage() {
       } else if (err.code === 'auth/too-many-requests') {
         errorMessage = 'Too many failed attempts. Please try again later.';
       } else if (err.message) {
+        setIsEmailAlreadyInUse(false);
         // Check if it's a backend error
         if (err.message.includes('Not Found') || err.message.includes('404')) {
           errorMessage = 'Backend service unavailable. Please check if the server is running.';
+        } else if (err.message.includes('Failed to authenticate') || err.message.includes('401')) {
+          errorMessage = 'Authentication failed. Please try again.';
+        } else if (err.message.includes('timeout') || err.message.includes('timed out')) {
+          errorMessage = 'Request timed out. The server may be slow. Please try again.';
         } else {
           errorMessage = err.message;
         }
+      } else {
+        setIsEmailAlreadyInUse(false);
       }
       
       setError(errorMessage);
@@ -212,7 +223,16 @@ export default function SignupPage() {
                   {error && (
                     <Alert variant="destructive">
                       <AlertCircle className="h-4 w-4" />
-                      <AlertDescription>{error}</AlertDescription>
+                      <AlertDescription>
+                        {error}
+                        {isEmailAlreadyInUse && (
+                          <div className="mt-2">
+                            <Link href="/login" className="text-sm underline font-medium">
+                              Sign in instead
+                            </Link>
+                          </div>
+                        )}
+                      </AlertDescription>
                     </Alert>
                   )}
 
