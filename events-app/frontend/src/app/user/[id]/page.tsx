@@ -185,7 +185,7 @@ export default function UserProfilePage() {
       <div className="min-h-screen flex items-center justify-center px-4">
         <ErrorState
           title="Failed to Load Profile"
-          message={error || 'Profile not found'}
+          description={error || 'Profile not found'}
         />
       </div>
     );
