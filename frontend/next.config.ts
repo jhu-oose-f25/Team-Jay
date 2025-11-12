@@ -19,6 +19,14 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  webpack: (config) => {
+    // Add parent directory to module resolution for workspace dependencies
+    config.resolve.modules = [
+      ...(config.resolve.modules || []),
+      require("path").resolve(__dirname, "../node_modules"),
+    ];
+    return config;
+  },
   async rewrites() {
     return [
       {

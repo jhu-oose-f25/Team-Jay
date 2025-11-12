@@ -13,29 +13,60 @@ const firebaseConfig = {
   measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID, // Optional: for Analytics
 };
 
-// Initialize Firebase (only if not already initialized)
-let app: FirebaseApp;
-if (getApps().length === 0) {
-  app = initializeApp(firebaseConfig);
+// Check if Firebase is configured
+const isFirebaseConfigured = !!(
+  firebaseConfig.apiKey &&
+  firebaseConfig.authDomain &&
+  firebaseConfig.projectId
+);
+
+// Initialize Firebase (only if configured and not already initialized)
+let app: FirebaseApp | null = null;
+if (isFirebaseConfigured) {
+  try {
+    if (getApps().length === 0) {
+      app = initializeApp(firebaseConfig);
+    } else {
+      app = getApps()[0];
+    }
+  } catch (error) {
+    console.error('Failed to initialize Firebase:', error);
+    app = null;
+  }
 } else {
-  app = getApps()[0];
+  if (typeof window !== 'undefined') {
+    console.warn(
+      'Firebase is not configured. Please set NEXT_PUBLIC_FIREBASE_API_KEY, ' +
+      'NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, and NEXT_PUBLIC_FIREBASE_PROJECT_ID environment variables. ' +
+      'Social login features will be disabled.'
+    );
+  }
 }
 
-// Initialize Firebase Auth
-export const auth: Auth = getAuth(app);
+// Initialize Firebase Auth (only if Firebase is configured)
+export const auth: Auth | null = app ? getAuth(app) : null;
 
-// Auth providers
-export const googleProvider = new GoogleAuthProvider();
-export const facebookProvider = new FacebookAuthProvider();
-export const appleProvider = new OAuthProvider('apple.com');
+// Auth providers (only if Firebase is configured)
+export const googleProvider: GoogleAuthProvider | null = app ? new GoogleAuthProvider() : null;
+export const facebookProvider: FacebookAuthProvider | null = app ? new FacebookAuthProvider() : null;
+export const appleProvider: OAuthProvider | null = app ? new OAuthProvider('apple.com') : null;
 
-// Configure providers
-googleProvider.addScope('email');
-googleProvider.addScope('profile');
-facebookProvider.addScope('email');
-facebookProvider.addScope('public_profile');
-appleProvider.addScope('email');
-appleProvider.addScope('name');
+// Configure providers (only if they exist)
+if (googleProvider) {
+  googleProvider.addScope('email');
+  googleProvider.addScope('profile');
+}
+if (facebookProvider) {
+  facebookProvider.addScope('email');
+  facebookProvider.addScope('public_profile');
+}
+if (appleProvider) {
+  appleProvider.addScope('email');
+  appleProvider.addScope('name');
+}
+
+// Export Firebase configuration status
+export const isFirebaseEnabled = isFirebaseConfigured && app !== null;
 
 export default app;
 
