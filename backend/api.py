@@ -2207,36 +2207,50 @@ def unfollow_user(
     """
     Unfollow a user.
     
-    Removes the follow relationship where profile_id follows target_profile_id.
+    Removes both directions of the follow relationship and cleans up follow requests.
     """
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
     # Check if following relationship exists
-    existing = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
-        {"fid": effective_profile_id, "tid": target_profile_id},
-    ).fetchone()
-    if not existing:
-        raise HTTPException(status_code=404, detail="Not following this user")
-    
-    # Remove follow relationship
-    try:
-        result = run_sql(
-            text("""
-                set search_path=app,public;
-                DELETE FROM follows
-                WHERE follower_id = :fid AND following_id = :tid
-            """),
+    with engine.begin() as conn:
+        existing = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
             {"fid": effective_profile_id, "tid": target_profile_id},
-        )
-        if result.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Follow relationship not found")
-        return {"message": "Successfully unfollowed user", "follower_id": str(effective_profile_id), "following_id": str(target_profile_id)}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to unfollow user: {str(e)}")
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Not following this user")
+        
+        # Remove both directions of follow relationship (mutual follows)
+        try:
+            conn.execute(
+                text("""
+                    set search_path=app,public;
+                    DELETE FROM follows
+                    WHERE (follower_id = :fid AND following_id = :tid)
+                       OR (follower_id = :tid AND following_id = :fid)
+                """),
+                {"fid": effective_profile_id, "tid": target_profile_id},
+            )
+            
+            # Delete associated follow requests to allow re-following
+            conn.execute(
+                text("""
+                    set search_path=app,public;
+                    DELETE FROM follow_requests
+                    WHERE (requester_id = :fid AND target_id = :tid)
+                       OR (requester_id = :tid AND target_id = :fid)
+                """),
+                {"fid": effective_profile_id, "tid": target_profile_id},
+            )
+            
+            return {
+                "message": "Successfully unfollowed user", 
+                "follower_id": str(effective_profile_id), 
+                "following_id": str(target_profile_id)
+            }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to unfollow user: {str(e)}")
 
 
 @app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
