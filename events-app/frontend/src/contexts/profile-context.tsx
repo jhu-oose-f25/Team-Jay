@@ -59,7 +59,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       
       if (storedProfileId) {
         setProfileId(storedProfileId);
-        let validProfileId = storedProfileId;
+        let validProfileId: string | null = storedProfileId;
         // Load profile details, interests and user preferences
         try {
           const profileData = await getProfile(storedProfileId);
