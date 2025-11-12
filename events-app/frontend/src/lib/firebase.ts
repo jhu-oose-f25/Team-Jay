@@ -13,16 +13,41 @@ const firebaseConfig = {
   measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID, // Optional: for Analytics
 };
 
-// Initialize Firebase (only if not already initialized)
-let app: FirebaseApp;
-if (getApps().length === 0) {
-  app = initializeApp(firebaseConfig);
+// Check if Firebase is configured
+const isFirebaseConfigured = !!(
+  firebaseConfig.apiKey &&
+  firebaseConfig.authDomain &&
+  firebaseConfig.projectId
+);
+
+// Initialize Firebase (only if configured and not already initialized)
+let app: FirebaseApp | null = null;
+if (isFirebaseConfigured) {
+  try {
+    if (getApps().length === 0) {
+      app = initializeApp(firebaseConfig);
+    } else {
+      app = getApps()[0];
+    }
+  } catch (error) {
+    console.error('Failed to initialize Firebase:', error);
+    app = null;
+  }
 } else {
-  app = getApps()[0];
+  if (typeof window !== 'undefined') {
+    console.warn(
+      'Firebase is not configured. Please set NEXT_PUBLIC_FIREBASE_API_KEY, ' +
+      'NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, and NEXT_PUBLIC_FIREBASE_PROJECT_ID environment variables. ' +
+      'Social login features will be disabled.'
+    );
+  }
 }
 
-// Initialize Firebase Auth
-export const auth: Auth = getAuth(app);
+// Initialize Firebase Auth (only if Firebase is configured)
+export const auth: Auth | null = app ? getAuth(app) : null;
+
+// Export Firebase configuration status
+export const isFirebaseEnabled = isFirebaseConfigured && app !== null;
 
 export default app;
 

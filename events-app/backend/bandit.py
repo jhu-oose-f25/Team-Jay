@@ -770,7 +770,7 @@ def build_explanations(
 
 def update_user_interests_from_feedback(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     rating: int,
     learning_rate: float = 0.1,
 ) -> None:
@@ -790,7 +790,8 @@ def update_user_interests_from_feedback(
             set search_path=app,public;
             SELECT ei.interest_id, ei.weight
             FROM event_interests ei
-            WHERE ei.event_id = :event_id
+            JOIN events e ON e.id = ei.event_id
+            WHERE e.id::text = :event_id
             """
         ),
         {"event_id": event_id},
@@ -837,7 +838,7 @@ def update_user_interests_from_feedback(
 
 def update_bandit_state_from_feedback(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     rating: int,
 ) -> None:
     """
@@ -873,7 +874,7 @@ def update_bandit_state_from_feedback(
             set search_path=app,public;
             select e.start_at, e.city, e.venue_name, e.group_type
             from events e
-            where e.id = :eid
+            where e.id::text = :eid
             """
         ),
         {"eid": event_id},
@@ -920,7 +921,7 @@ def update_bandit_state_from_feedback(
 
 def process_feedback_learning(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     rating: int,
     learning_rate: float = 0.1,
 ) -> None:

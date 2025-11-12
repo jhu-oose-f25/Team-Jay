@@ -117,6 +117,7 @@ export default function Home() {
             profileId: profileId || undefined,
             strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
+            bookmarkedOnly: filters.bookmarkedOnly,
           });
 
           // Set backend as connected
@@ -134,19 +135,14 @@ export default function Home() {
           setEvents(result.items);
           setCurrentPage(pageNum);
         } catch (apiError) {
-          console.log("Backend API failed, using mock data:", apiError);
+          console.error("Backend API failed:", apiError);
           setBackendConnected(false);
-
-          try {
-            // Use mock data as fallback
-            const result = await fetchEventsMock(pageNum, 12);
-            setTotalPages(Math.ceil(result.total / 12));
-            setEvents(result.items);
-            setCurrentPage(pageNum);
-          } catch (mockError) {
-            console.error("Mock data also failed:", mockError);
-            throw new Error("Both API and mock data failed to load");
-          }
+          // Don't use mock data - show error instead
+          throw new Error(
+            apiError instanceof Error 
+              ? apiError.message 
+              : "Failed to load events from API. Please check if the backend server is running."
+          );
         }
       } catch (err) {
         setError("Failed to load events. Please try again.");
