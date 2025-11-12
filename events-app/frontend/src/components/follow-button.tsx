@@ -22,6 +22,7 @@ export function FollowButton({
   const { profileId } = useProfile();
   const [isFollowing, setIsFollowing] = useState(false);
   const [isMutual, setIsMutual] = useState(false);
+  const [hasPendingRequest, setHasPendingRequest] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +44,7 @@ export function FollowButton({
         );
         setIsFollowing(status.is_following);
         setIsMutual(status.is_mutual);
+        setHasPendingRequest(status.has_pending_request || false);
       } catch (err) {
         console.error("Error loading follow status:", err);
         setError("Failed to load follow status");
@@ -65,17 +67,19 @@ export function FollowButton({
         await unfollowUser(profileId, targetProfileId);
         setIsFollowing(false);
         setIsMutual(false);
+        setHasPendingRequest(false);
         onFollowChange?.(false);
       } else {
         await followUser(profileId, targetProfileId);
-        setIsFollowing(true);
-        // Check if mutual after following
+        // After sending request, check status
         const status: FollowStatus = await getFollowStatus(
           profileId,
           targetProfileId
         );
+        setIsFollowing(status.is_following);
         setIsMutual(status.is_mutual);
-        onFollowChange?.(true);
+        setHasPendingRequest(status.has_pending_request || false);
+        onFollowChange?.(status.is_following);
       }
     } catch (err) {
       console.error("Error toggling follow:", err);
@@ -112,7 +116,7 @@ export function FollowButton({
       variant={isFollowing ? "outline" : variant}
       size={size}
       onClick={handleToggleFollow}
-      disabled={isActionLoading}
+      disabled={isActionLoading || hasPendingRequest}
     >
       {isFollowing ? (
         <>
@@ -122,6 +126,11 @@ export function FollowButton({
             <UserMinus className="mr-2 h-4 w-4" />
           )}
           {isMutual ? "Friends" : "Following"}
+        </>
+      ) : hasPendingRequest ? (
+        <>
+          <UserPlus className="mr-2 h-4 w-4" />
+          Request Sent
         </>
       ) : (
         <>

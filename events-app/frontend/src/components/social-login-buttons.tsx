@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Loader2 } from 'lucide-react';
 import { completeFirebaseAuth } from '@/lib/firebase-auth';
+import { isFirebaseEnabled } from '@/lib/firebase';
 import { useRouter } from 'next/navigation';
 import { useProfile } from '@/contexts/profile-context';
 
@@ -79,6 +80,15 @@ export function SocialLoginButtons({ onSuccess, onError }: SocialLoginButtonsPro
       setLoading(null);
     }
   };
+
+  // Don't render social login buttons if Firebase is not configured
+  if (!isFirebaseEnabled) {
+    return (
+      <div className="text-center text-sm text-muted-foreground py-4">
+        Social login is not available. Please configure Firebase to enable social sign-in.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">
