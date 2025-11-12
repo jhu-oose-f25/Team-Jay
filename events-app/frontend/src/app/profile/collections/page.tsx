@@ -16,52 +16,61 @@ export default function CollectionsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadCollections = async () => {
     if (!profileId) {
       setError('Please log in to view your collections');
       setIsLoading(false);
       return;
     }
 
-    const loadCollections = async () => {
-      try {
-        setIsLoading(true);
-        setError(null);
-        const activity = await getUserActivity(profileId);
-        
-        // Convert bookmarked events to EventItem format
-        const bookmarkedEvents: EventItem[] = activity.bookmarked.map((event: any) => ({
-          id: event.id,
-          title: event.title,
-          description: '',
-          startAt: event.start_at,
-          endAt: event.end_at,
-          venue: {
-            id: '',
-            name: event.venue_name || '',
-            address: '',
-            city: event.city || '',
-            state: event.state || '',
-          },
-          organizer: {
-            id: '',
-            name: event.organizer_name || '',
-          },
-          categories: event.category ? [event.category as any] : [],
-          url: event.url,
-        }));
+    try {
+      setIsLoading(true);
+      setError(null);
+      const activity = await getUserActivity(profileId);
+      
+      // Convert bookmarked events to EventItem format
+      const bookmarkedEvents: EventItem[] = activity.bookmarked.map((event: any) => ({
+        id: String(event.id), // Ensure ID is a string
+        title: event.title,
+        description: '',
+        startAt: event.start_at,
+        endAt: event.end_at,
+        venue: {
+          id: '',
+          name: event.venue_name || '',
+          address: '',
+          city: event.city || '',
+          state: event.state || '',
+        },
+        organizer: {
+          id: '',
+          name: event.organizer_name || '',
+        },
+        categories: event.category ? [event.category as any] : [],
+        url: event.url,
+      }));
 
-        setEvents(bookmarkedEvents);
-      } catch (err: any) {
-        console.error('Failed to load collections:', err);
-        setError(err.message || 'Failed to load your collections');
-      } finally {
-        setIsLoading(false);
-      }
-    };
+      setEvents(bookmarkedEvents);
+    } catch (err: any) {
+      console.error('Failed to load collections:', err);
+      setError(err.message || 'Failed to load your collections');
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
+  useEffect(() => {
     loadCollections();
   }, [profileId]);
+
+  const handleBookmarkChange = (eventId: string, isBookmarked: boolean) => {
+    if (!isBookmarked) {
+      // Remove event from display immediately
+      setEvents(prevEvents => prevEvents.filter(e => e.id !== eventId));
+      // Also reload from server to stay in sync
+      loadCollections();
+    }
+  };
 
   if (isLoading) {
     return (
@@ -108,7 +117,7 @@ export default function CollectionsPage() {
           </p>
         </div>
       ) : (
-        <EventGrid items={events} />
+        <EventGrid items={events} onBookmarkChange={handleBookmarkChange} initialBookmarkStatus={true} />
       )}
     </div>
   );

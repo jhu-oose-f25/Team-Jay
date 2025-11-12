@@ -612,6 +612,7 @@ def list_events(
     group_types: Optional[str] = Query(None, description="Filter by group types (comma-separated, e.g., 'big_group,family')"),
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
+    bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -662,6 +663,13 @@ def list_events(
         where_conditions = ["e.start_at > :now"]
         count_params = {"now": now}
         
+        # Add bookmark filter
+        if bookmarked_only:
+            if not profile_id:
+                raise HTTPException(status_code=400, detail="profile_id is required when bookmarked_only is True")
+            where_conditions.append("b.profile_id = :profile_id")
+            count_params["profile_id"] = profile_id
+        
         # Add date range filters
         if date_start_dt:
             where_conditions.append("e.end_at >= :date_start")
@@ -697,12 +705,17 @@ def list_events(
             for i, gt in enumerate(group_type_list):
                 count_params[f"group{i}"] = gt
         
-        # Build final count SQL
-        if category_list:
+        # Build final count SQL with bookmark join if needed
+        bookmark_join = ""
+        if bookmarked_only:
+            bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
+        
+        if category_list or bookmarked_only:
             count_sql = f"""
                 set search_path=app,public; 
                 SELECT COUNT(*) 
                 FROM events e
+                {bookmark_join}
                 LEFT JOIN categories c ON c.id = e.category_id
                 WHERE {' AND '.join(where_conditions)}
             """
@@ -711,6 +724,7 @@ def list_events(
                 set search_path=app,public; 
                 SELECT COUNT(*) 
                 FROM events e
+                {bookmark_join}
                 WHERE {' AND '.join(where_conditions)}
             """
         
@@ -739,6 +753,13 @@ def list_events(
             # Build filter conditions for categories and noise levels
             filters = []
             params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
+            
+            # Add bookmark filter
+            bookmark_join = ""
+            if bookmarked_only:
+                bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
+                filters.append("b.profile_id = :profile_id")
+                params["profile_id"] = profile_id
             
             # Add date range filters
             if date_start_dt:
@@ -796,6 +817,7 @@ def list_events(
                        ELSE 5.0
                    END AS distance_mi
             FROM events e
+            {bookmark_join}
             LEFT JOIN categories c ON c.id = e.category_id
             WHERE e.start_at > :now {filter_clause}
             {order_clause}
@@ -844,6 +866,13 @@ def list_events(
         # Build filter conditions for categories and noise levels
         score_filters = []
         base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
+        
+        # Add bookmark filter
+        score_bookmark_join = ""
+        if bookmarked_only:
+            score_bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
+            score_filters.append("b.profile_id = :profile_id")
+            base_params["profile_id"] = profile_id
         
         # Add date range filters
         if date_start_dt:
@@ -901,6 +930,7 @@ def list_events(
                 ELSE 5.0
             END AS distance_mi
         FROM events e
+        {score_bookmark_join}
         LEFT JOIN categories c ON c.id = e.category_id
         WHERE e.start_at > :now {filter_clause}
         ORDER BY e.start_at ASC, e.provider ASC
@@ -2522,91 +2552,92 @@ def get_user_activity(
     
     now = datetime.now(timezone.utc)
     
-    # Verify profile exists (within a quick check)
-    with engine.begin() as conn:
+    # Use a single connection context for all queries
+    with engine.connect() as conn:
+        # Verify profile exists
         profile_check = conn.execute(
             text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
             {"pid": effective_profile_id},
         ).fetchone()
         if not profile_check:
             raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
-    
-    # Get bookmarked events
-    bookmarked_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   b.created_at AS bookmarked_at
-            FROM bookmarks b
-            JOIN events e ON e.id = b.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE b.profile_id = :pid
-            ORDER BY b.created_at DESC
-        """),
-        {"pid": effective_profile_id},
-    ).mappings().all()
-    
-    # Get interested events (status = 'interested')
-    interested_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   a.status, a.created_at AS marked_at
-            FROM attendance a
-            JOIN events e ON e.id = a.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE a.profile_id = :pid AND a.status = 'interested'
-            ORDER BY e.start_at ASC
-        """),
-        {"pid": effective_profile_id},
-    ).mappings().all()
-    
-    # Get attending events (status = 'attending', future events)
-    attending_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   a.status, a.created_at AS marked_at
-            FROM attendance a
-            JOIN events e ON e.id = a.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
-            ORDER BY e.start_at ASC
-        """),
-        {"pid": effective_profile_id, "now": now},
-    ).mappings().all()
-    
-    # Get attended events (status = 'attended' or past events with status = 'attending')
-    attended_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   a.status, a.created_at AS marked_at
-            FROM attendance a
-            JOIN events e ON e.id = a.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE a.profile_id = :pid 
-              AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
-            ORDER BY e.start_at DESC
-        """),
-        {"pid": effective_profile_id, "now": now},
-    ).mappings().all()
-    
-    return {
-        "profile_id": str(effective_profile_id),
-        "bookmarked": [dict(r) for r in bookmarked_events],
-        "interested": [dict(r) for r in interested_events],
-        "attending": [dict(r) for r in attending_events],
-        "attended": [dict(r) for r in attended_events],
-    }
+        
+        # Get bookmarked events
+        bookmarked_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       b.created_at AS bookmarked_at
+                FROM bookmarks b
+                JOIN events e ON e.id = b.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE b.profile_id = :pid
+                ORDER BY b.created_at DESC
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().all()
+        
+        # Get interested events (status = 'interested')
+        interested_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       a.status, a.created_at AS marked_at
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE a.profile_id = :pid AND a.status = 'interested'
+                ORDER BY e.start_at ASC
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().all()
+        
+        # Get attending events (status = 'attending', future events)
+        attending_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       a.status, a.created_at AS marked_at
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
+                ORDER BY e.start_at ASC
+            """),
+            {"pid": effective_profile_id, "now": now},
+        ).mappings().all()
+        
+        # Get attended events (status = 'attended' or past events with status = 'attending')
+        attended_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       a.status, a.created_at AS marked_at
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE a.profile_id = :pid 
+                  AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
+                ORDER BY e.start_at DESC
+            """),
+            {"pid": effective_profile_id, "now": now},
+        ).mappings().all()
+        
+        return {
+            "profile_id": str(effective_profile_id),
+            "bookmarked": [dict(r) for r in bookmarked_events],
+            "interested": [dict(r) for r in interested_events],
+            "attending": [dict(r) for r in attending_events],
+            "attended": [dict(r) for r in attended_events],
+        }
 
 
 @app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
@@ -2696,7 +2727,7 @@ def get_following_activity(
 @app.post("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
 def add_bookmark(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
 ):
     """Bookmark an event for a user"""
@@ -2712,7 +2743,7 @@ def add_bookmark(
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
     
     event_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+        text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
         {"eid": event_id},
     ).fetchone()
     if not event_check:
@@ -2724,7 +2755,8 @@ def add_bookmark(
             text("""
                 set search_path=app,public;
                 INSERT INTO bookmarks (id, profile_id, event_id, created_at)
-                VALUES (gen_random_uuid(), :pid, :eid, now())
+                SELECT gen_random_uuid(), :pid, id, now()
+                FROM events WHERE id::text = :eid
                 ON CONFLICT (profile_id, event_id) DO NOTHING
             """),
             {"pid": effective_profile_id, "eid": event_id},
@@ -2737,31 +2769,30 @@ def add_bookmark(
 @app.get("/profiles/{profile_id}/bookmarks/{event_id}", tags=["Profiles", "Bookmarks"])
 def check_bookmark(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
 ):
     """Check if an event is bookmarked for a user"""
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    with engine.begin() as conn:
-        result = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT 1 FROM bookmarks
-                WHERE profile_id = :pid AND event_id = :eid
-            """),
-            {"pid": effective_profile_id, "eid": event_id},
-        )
-        bookmark_exists = result.fetchone() is not None
+    bookmark = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT 1 FROM bookmarks
+            WHERE profile_id = :pid AND event_id::text = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    ).fetchone()
     
+    bookmark_exists = bookmark is not None
     return {"is_bookmarked": bookmark_exists}
 
 
 @app.delete("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
 def remove_bookmark(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
 ):
     """Remove a bookmark for a user"""
@@ -2772,7 +2803,7 @@ def remove_bookmark(
         text("""
             set search_path=app,public;
             DELETE FROM bookmarks
-            WHERE profile_id = :pid AND event_id = :eid
+            WHERE profile_id = :pid AND event_id::text = :eid
         """),
         {"pid": effective_profile_id, "eid": event_id},
     )
@@ -2786,7 +2817,7 @@ def remove_bookmark(
 @app.post("/profiles/{profile_id}/attendance/{event_id}", status_code=200, tags=["Profiles", "Attendance"])
 def set_attendance(
     profile_id: UUID,
-    event_id: UUID,
+    event_id: str,
     status: str = Query(..., description="Attendance status: 'interested', 'attending', or 'attended'"),
     x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
 ):
@@ -2806,7 +2837,7 @@ def set_attendance(
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
     
     event_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+        text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
         {"eid": event_id},
     ).fetchone()
     if not event_check:
@@ -2818,7 +2849,8 @@ def set_attendance(
             text("""
                 set search_path=app,public;
                 INSERT INTO attendance (id, profile_id, event_id, status, created_at, updated_at)
-                VALUES (gen_random_uuid(), :pid, :eid, :status, now(), now())
+                SELECT gen_random_uuid(), :pid, id, :status, now(), now()
+                FROM events WHERE id::text = :eid
                 ON CONFLICT (profile_id, event_id)
                 DO UPDATE SET status = EXCLUDED.status, updated_at = now()
             """),
@@ -2832,7 +2864,7 @@ def set_attendance(
 class FeedbackCreate(BaseModel):
     """Request body for creating/updating feedback"""
     profile_id: UUID = Field(..., description="Profile ID")
-    event_id: UUID = Field(..., description="Event ID")
+    event_id: str = Field(..., description="Event ID")
     rating: int = Field(..., ge=1, le=5, description="Rating from 1 to 5 stars")
     review_text: Optional[str] = Field(None, max_length=1000, description="Optional review text")
     would_recommend: Optional[bool] = Field(None, description="Whether user would recommend this event")
@@ -2856,7 +2888,7 @@ class FeedbackResponse(BaseModel):
     """Response for feedback creation/update"""
     id: UUID
     profile_id: UUID
-    event_id: UUID
+    event_id: str
     rating: int
     review_text: Optional[str] = None
     would_recommend: Optional[bool] = None
@@ -2884,7 +2916,7 @@ class FeedbackResponse(BaseModel):
 class FeedbackItem(BaseModel):
     """Individual feedback item for GET response"""
     id: UUID
-    event_id: UUID
+    event_id: str
     event_title: str
     rating: int
     review_text: Optional[str] = None
@@ -2990,7 +3022,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
 
         # Verify event exists
         event_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM events WHERE id = :eid"),
+            text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
             {"eid": feedback_data.event_id},
         ).fetchone()
         if not event_check:
@@ -3001,7 +3033,8 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
             text("""
                 set search_path=app,public;
                 INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
-                VALUES (gen_random_uuid(), :pid, :eid, :rating, :review_text, :would_recommend, now(), now())
+                SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
+                FROM events e WHERE e.id::text = :eid
                 ON CONFLICT (profile_id, event_id)
                 DO UPDATE SET 
                     rating = EXCLUDED.rating,
@@ -3114,7 +3147,7 @@ def get_feedback(
 
 # === Deduplication & Provenance Endpoints ===
 @app.get("/events/{event_id}/provenance", response_model=EventProvenanceResponse, tags=["Provenance"])
-def get_event_provenance(event_id: UUID):
+def get_event_provenance(event_id: str):
     """
     Get provenance information for an event (B3).
     
