@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getAuth, Auth, GoogleAuthProvider, FacebookAuthProvider, OAuthProvider } from 'firebase/auth';
+import { getAuth, Auth } from 'firebase/auth';
 
 // Firebase configuration
 // Values from Firebase Console → Project Settings → General → Your apps
@@ -45,25 +45,6 @@ if (isFirebaseConfigured) {
 
 // Initialize Firebase Auth (only if Firebase is configured)
 export const auth: Auth | null = app ? getAuth(app) : null;
-
-// Auth providers (only if Firebase is configured)
-export const googleProvider: GoogleAuthProvider | null = app ? new GoogleAuthProvider() : null;
-export const facebookProvider: FacebookAuthProvider | null = app ? new FacebookAuthProvider() : null;
-export const appleProvider: OAuthProvider | null = app ? new OAuthProvider('apple.com') : null;
-
-// Configure providers (only if they exist)
-if (googleProvider) {
-  googleProvider.addScope('email');
-  googleProvider.addScope('profile');
-}
-if (facebookProvider) {
-  facebookProvider.addScope('email');
-  facebookProvider.addScope('public_profile');
-}
-if (appleProvider) {
-  appleProvider.addScope('email');
-  appleProvider.addScope('name');
-}
 
 // Export Firebase configuration status
 export const isFirebaseEnabled = isFirebaseConfigured && app !== null;
