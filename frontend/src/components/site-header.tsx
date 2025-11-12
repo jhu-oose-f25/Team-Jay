@@ -22,21 +22,49 @@ import { useProfile } from '@/contexts/profile-context';
 export function SiteHeader() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { search, setSearch } = useSearch();
-  const { profileId, initializeProfile } = useProfile();
+  const { profileId, profile, initializeProfile, clearProfile } = useProfile();
   const router = useRouter();
 
-  const handleLogout = () => {
-    localStorage.removeItem('profile_id');
-    router.push('/');
+  const getInitials = () => {
+    if (!profile) return null;
+    
+    // Try to get initials from first_name and last_name
+    if (profile.first_name && profile.last_name) {
+      return `${profile.first_name[0]}${profile.last_name[0]}`.toUpperCase();
+    }
+    if (profile.first_name) {
+      return profile.first_name[0].toUpperCase();
+    }
+    // Fall back to username
+    if (profile.username) {
+      return profile.username.substring(0, 2).toUpperCase();
+    }
+    // Fall back to email
+    if (profile.email) {
+      return profile.email.substring(0, 2).toUpperCase();
+    }
+    return null;
+  };
+
+  const handleLogout = async () => {
+    try {
+      // Sign out from Firebase
+      const { signOutUser } = await import('@/lib/firebase-auth-email');
+      await signOutUser();
+    } catch (err) {
+      console.error('Error signing out from Firebase:', err);
+    }
+    
+    // Clear profile from context
+    clearProfile();
+    
+    // Redirect to login
+    router.push('/login');
     router.refresh();
-    // Reinitialize to create a new profile
-    setTimeout(() => {
-      initializeProfile();
-    }, 100);
   };
 
   const handleLogin = () => {
-    router.push('/signup');
+    router.push('/login');
   };
 
   return (
@@ -76,7 +104,11 @@ export function SiteHeader() {
                 <button className="outline-none focus:outline-none">
                   <Avatar className="h-8 w-8 cursor-pointer hover:ring-2 hover:ring-[var(--brand)] transition-all">
                     <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
-                      <User className="h-4 w-4" />
+                      {profileId && getInitials() ? (
+                        getInitials()
+                      ) : (
+                        <User className="h-4 w-4" />
+                      )}
                     </AvatarFallback>
                   </Avatar>
                 </button>

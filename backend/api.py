@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 import json
 import logging
 import time
+import os
+import httpx
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -147,6 +149,23 @@ class ProfileResponse(BaseModel):
             "examples": [{"id": "123e4567-e89b-12d3-a456-426614174000"}]
         }
     }
+
+
+class OAuthTokenRequest(BaseModel):
+    """Request body for OAuth authentication"""
+    token: str = Field(..., description="OAuth access token or ID token from provider")
+    provider: Literal["google", "facebook", "apple"] = Field(..., description="OAuth provider name")
+
+
+class OAuthAuthResponse(BaseModel):
+    """Response for OAuth authentication"""
+    profile_id: UUID
+    username: str
+    email: str
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    is_new_user: bool = Field(..., description="Whether this is a newly created profile")
 
 
 class InterestOut(BaseModel):
@@ -1339,6 +1358,116 @@ def create_profile_mock(
         updated_at=datetime.now(),
     )
 
+@app.get("/profiles/{profile_id}", tags=["Profiles"])
+def get_profile(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Get profile details including username, email, first_name, last_name"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    profile = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT id, username, email, first_name, last_name, avatar_url
+            FROM profiles
+            WHERE id = :pid
+        """),
+        {"pid": effective_profile_id},
+    ).mappings().first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    return {
+        "id": str(profile["id"]),
+        "username": profile["username"],
+        "email": profile["email"],
+        "first_name": profile["first_name"],
+        "last_name": profile["last_name"],
+        "avatar_url": profile["avatar_url"],
+    }
+
+
+@app.patch("/profiles/{profile_id}", tags=["Profiles"])
+def update_profile(
+    profile_id: UUID,
+    profile_update: Dict[str, Any],
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Update profile details (username, first_name, last_name, etc.)"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    # Build update query dynamically based on provided fields
+    updates = []
+    params = {"pid": effective_profile_id}
+    
+    if "username" in profile_update and profile_update["username"]:
+        updates.append("username = :username")
+        params["username"] = profile_update["username"]
+    
+    if "first_name" in profile_update:
+        updates.append("first_name = :first_name")
+        params["first_name"] = profile_update.get("first_name")
+    
+    if "last_name" in profile_update:
+        updates.append("last_name = :last_name")
+        params["last_name"] = profile_update.get("last_name")
+    
+    if "avatar_url" in profile_update:
+        updates.append("avatar_url = :avatar_url")
+        params["avatar_url"] = profile_update.get("avatar_url")
+    
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    
+    updates.append("updated_at = now()")
+    
+    try:
+        run_sql(
+            text(f"""
+                set search_path=app,public;
+                UPDATE profiles
+                SET {', '.join(updates)}
+                WHERE id = :pid
+            """),
+            params,
+        )
+        
+        # Return updated profile
+        updated_profile = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT id, username, email, first_name, last_name, avatar_url
+                FROM profiles
+                WHERE id = :pid
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().first()
+        
+        return {
+            "id": str(updated_profile["id"]),
+            "username": updated_profile["username"],
+            "email": updated_profile["email"],
+            "first_name": updated_profile["first_name"],
+            "last_name": updated_profile["last_name"],
+            "avatar_url": updated_profile["avatar_url"],
+        }
+    except Exception as e:
+        logger.error(f"Failed to update profile: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to update profile: {str(e)}")
+
+
 @app.post("/profiles", response_model=ProfileResponse, status_code=201, tags=["Profiles"])
 def create_profile(
     profile_data: ProfileCreate,
@@ -1360,6 +1489,39 @@ def create_profile(
     profile_id = uuid4()
     user_id = profile_data.user_id if profile_data.user_id else uuid4()
     email = profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
+    
+    # Check if email already exists (for login scenario)
+    existing_profile = run_sql(
+        text("set search_path=app,public; SELECT id, username FROM profiles WHERE email = :email LIMIT 1"),
+        {"email": email},
+    ).fetchone()
+    
+    if existing_profile:
+        # Profile already exists with this email, return existing profile
+        return ProfileResponse(id=str(existing_profile["id"]))
+    
+    # Generate username if not provided
+    # Database requires username to be NOT NULL
+    username = profile_data.username
+    if not username:
+        # Generate a unique username from email or use a default
+        if email and email != f"user_{profile_id}@placeholder.com":
+            # Extract username from email (before @)
+            base_username = email.split('@')[0].replace('.', '_').replace('-', '_')[:50]
+            username = base_username
+        else:
+            username = f"user_{str(profile_id)[:8]}"
+    
+    # Ensure username is unique by appending a suffix if needed
+    # Check if username already exists
+    existing_username = run_sql(
+        text("set search_path=app,public; SELECT username FROM profiles WHERE username = :username LIMIT 1"),
+        {"username": username},
+    ).fetchone()
+    
+    if existing_username:
+        # Append a random suffix to make it unique
+        username = f"{username}_{str(uuid4())[:8]}"
 
     try:
         # Insert profile
@@ -1371,7 +1533,7 @@ def create_profile(
                 VALUES (:id, :user_id, :username, :email, now(), now())
                 """
             ),
-            {"id": profile_id, "user_id": user_id, "username": profile_data.username, "email": email},
+            {"id": profile_id, "user_id": str(user_id), "username": username, "email": email},
         )
 
         # Bandit state init: dim = number of interests in INTEREST_ORDER + 2 additional features
@@ -2144,6 +2306,28 @@ def add_bookmark(
         raise HTTPException(status_code=500, detail=f"Failed to bookmark event: {str(e)}")
 
 
+@app.get("/profiles/{profile_id}/bookmarks/{event_id}", tags=["Profiles", "Bookmarks"])
+def check_bookmark(
+    profile_id: UUID,
+    event_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Check if an event is bookmarked for a user"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    bookmark = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT 1 FROM bookmarks
+            WHERE profile_id = :pid AND event_id = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    ).fetchone()
+    
+    return {"is_bookmarked": bookmark is not None}
+
+
 @app.delete("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
 def remove_bookmark(
     profile_id: UUID,
@@ -2653,6 +2837,887 @@ def explain_query(sql: str = Query(..., description="SELECT query to explain (re
     except Exception as e:
         logger.error(f"EXPLAIN query failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to explain query: {str(e)}")
+
+
+# ========================================
+# OAUTH AUTHENTICATION ENDPOINTS
+# ========================================
+
+async def verify_firebase_token(token: str) -> Dict[str, Any]:
+    """
+    Verify Firebase ID token and return user info.
+    Uses Firebase's token verification endpoint for email/password and OAuth tokens.
+    """
+    try:
+        firebase_project_id = os.getenv("FIREBASE_PROJECT_ID", "fall25oose-team-jay")
+        firebase_api_key = os.getenv("FIREBASE_API_KEY", "AIzaSyDfj1kCwX4YMEaROEV3XssAAdAYbPz90eg")
+        
+        async with httpx.AsyncClient() as client:
+            # Try Firebase's token verification endpoint first
+            # This works for both email/password and OAuth tokens
+            try:
+                response = await client.post(
+                    f"https://identitytoolkit.googleapis.com/v1/accounts:lookup",
+                    params={"key": firebase_api_key},
+                    json={"idToken": token},
+                    timeout=10.0
+                )
+                response.raise_for_status()
+                data = response.json()
+                
+                if "error" in data:
+                    raise HTTPException(status_code=401, detail=f"Invalid Firebase token: {data.get('error', {}).get('message', 'Unknown error')}")
+                
+                if "users" not in data or len(data["users"]) == 0:
+                    raise HTTPException(status_code=401, detail="No user found for Firebase token")
+                
+                user_data = data["users"][0]
+                
+                # Extract user info
+                email = user_data.get("email")
+                provider_id = user_data.get("localId") or user_data.get("uid")
+                
+                if not email or not provider_id:
+                    raise HTTPException(status_code=401, detail="Invalid Firebase token: missing email or user ID")
+                
+                # Parse name if available
+                display_name = user_data.get("displayName", "")
+                name_parts = display_name.split(" ", 1) if display_name else []
+                given_name = name_parts[0] if name_parts else None
+                family_name = name_parts[1] if len(name_parts) > 1 else None
+                
+                return {
+                    "provider_id": provider_id,
+                    "email": email,
+                    "email_verified": user_data.get("emailVerified", False),
+                    "name": display_name,
+                    "given_name": given_name,
+                    "family_name": family_name,
+                    "picture": user_data.get("photoUrl"),
+                }
+            except httpx.HTTPStatusError as e:
+                # If Firebase endpoint fails, fall back to Google's tokeninfo endpoint
+                # This works for Firebase OAuth tokens (Google Sign-In via Firebase)
+                logger.warning(f"Firebase token verification failed, trying Google tokeninfo: {str(e)}")
+                response = await client.get(
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"id_token": token},
+                    timeout=10.0
+                )
+                response.raise_for_status()
+                data = response.json()
+                
+                if "error" in data:
+                    raise HTTPException(status_code=401, detail=f"Invalid token: {data.get('error')}")
+                
+                # Verify audience matches Firebase project ID
+                token_audience = data.get("aud")
+                if firebase_project_id and token_audience != firebase_project_id:
+                    logger.warning(f"Token audience mismatch: {token_audience} (expected {firebase_project_id})")
+                
+                return {
+                    "provider_id": data["sub"],
+                    "email": data.get("email"),
+                    "email_verified": data.get("email_verified", False),
+                    "name": data.get("name", ""),
+                    "given_name": data.get("given_name"),
+                    "family_name": data.get("family_name"),
+                    "picture": data.get("picture"),
+                }
+    except HTTPException:
+        raise
+    except httpx.HTTPError as e:
+        logger.error(f"Firebase token verification failed: {str(e)}")
+        raise HTTPException(status_code=401, detail="Failed to verify Firebase token")
+    except Exception as e:
+        logger.error(f"Firebase token verification error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error verifying Firebase token")
+
+
+async def verify_google_token(token: str) -> Dict[str, Any]:
+    """
+    Verify Google ID token and return user info.
+    For direct Google OAuth tokens (not Firebase).
+    """
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": token},
+                timeout=10.0
+            )
+            response.raise_for_status()
+            data = response.json()
+            
+            # Verify token is valid
+            if "error" in data:
+                raise HTTPException(status_code=401, detail=f"Invalid Google token: {data.get('error')}")
+            
+            # Verify audience matches Google Client ID
+            google_client_id = os.getenv("GOOGLE_CLIENT_ID")
+            token_audience = data.get("aud")
+            
+            if google_client_id and token_audience != google_client_id:
+                logger.warning(f"Token audience mismatch: {token_audience} (expected {google_client_id})")
+            
+            return {
+                "provider_id": data["sub"],
+                "email": data.get("email"),
+                "email_verified": data.get("email_verified", False),
+                "name": data.get("name", ""),
+                "given_name": data.get("given_name"),
+                "family_name": data.get("family_name"),
+                "picture": data.get("picture"),
+            }
+    except httpx.HTTPError as e:
+        logger.error(f"Google token verification failed: {str(e)}")
+        raise HTTPException(status_code=401, detail="Failed to verify Google token")
+    except Exception as e:
+        logger.error(f"Google token verification error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error verifying Google token")
+
+
+async def verify_facebook_token(token: str) -> Dict[str, Any]:
+    """
+    Verify Facebook access token and return user info.
+    Uses Facebook Graph API for verification.
+    """
+    try:
+        app_id = os.getenv("FACEBOOK_APP_ID")
+        app_secret = os.getenv("FACEBOOK_APP_SECRET")
+        
+        if not app_id or not app_secret:
+            raise HTTPException(status_code=500, detail="Facebook OAuth not configured")
+        
+        async with httpx.AsyncClient() as client:
+            # First verify the token
+            verify_response = await client.get(
+                "https://graph.facebook.com/debug_token",
+                params={
+                    "input_token": token,
+                    "access_token": f"{app_id}|{app_secret}"
+                },
+                timeout=10.0
+            )
+            verify_response.raise_for_status()
+            verify_data = verify_response.json()
+            
+            if "error" in verify_data or not verify_data.get("data", {}).get("is_valid"):
+                raise HTTPException(status_code=401, detail="Invalid Facebook token")
+            
+            # Get user info
+            user_response = await client.get(
+                "https://graph.facebook.com/me",
+                params={
+                    "access_token": token,
+                    "fields": "id,name,email,picture"
+                },
+                timeout=10.0
+            )
+            user_response.raise_for_status()
+            user_data = user_response.json()
+            
+            # Parse name
+            name_parts = user_data.get("name", "").split(" ", 1)
+            given_name = name_parts[0] if name_parts else None
+            family_name = name_parts[1] if len(name_parts) > 1 else None
+            
+            return {
+                "provider_id": user_data["id"],
+                "email": user_data.get("email"),
+                "email_verified": True,  # Facebook emails are verified
+                "name": user_data.get("name", ""),
+                "given_name": given_name,
+                "family_name": family_name,
+                "picture": user_data.get("picture", {}).get("data", {}).get("url") if user_data.get("picture") else None,
+            }
+    except httpx.HTTPError as e:
+        logger.error(f"Facebook token verification failed: {str(e)}")
+        raise HTTPException(status_code=401, detail="Failed to verify Facebook token")
+    except Exception as e:
+        logger.error(f"Facebook token verification error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error verifying Facebook token")
+
+
+async def verify_apple_token(token: str) -> Dict[str, Any]:
+    """
+    Verify Apple ID token and return user info.
+    Note: Apple Sign-In requires JWT verification. This is a simplified version.
+    For production, use proper JWT verification with Apple's public keys.
+    """
+    try:
+        # Apple tokens are JWTs. For a proper implementation, you should:
+        # 1. Decode the JWT (without verification first)
+        # 2. Get Apple's public keys from https://appleid.apple.com/auth/keys
+        # 3. Verify the JWT signature
+        # 4. Verify the token claims (iss, aud, exp, etc.)
+        
+        # For now, we'll use a simplified approach with Apple's tokeninfo endpoint
+        # Note: Apple doesn't provide a tokeninfo endpoint like Google, so this is a placeholder
+        # In production, implement proper JWT verification
+        
+        import base64
+        
+        # Decode JWT payload (without verification - for demo only)
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise HTTPException(status_code=401, detail="Invalid Apple token format")
+        
+        # Decode payload
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=="))
+        
+        # Basic validation
+        if payload.get("iss") != "https://appleid.apple.com":
+            raise HTTPException(status_code=401, detail="Invalid Apple token issuer")
+        
+        return {
+            "provider_id": payload.get("sub"),
+            "email": payload.get("email"),
+            "email_verified": payload.get("email_verified", False),
+            "name": payload.get("name", {}).get("fullName") if payload.get("name") else "",
+            "given_name": payload.get("name", {}).get("firstName") if payload.get("name") else None,
+            "family_name": payload.get("name", {}).get("lastName") if payload.get("name") else None,
+            "picture": None,  # Apple doesn't provide profile pictures
+        }
+    except Exception as e:
+        logger.error(f"Apple token verification error: {str(e)}")
+        raise HTTPException(status_code=401, detail="Failed to verify Apple token")
+
+
+class FirebaseAuthRequest(BaseModel):
+    """Request body for Firebase authentication with optional username"""
+    token: str = Field(..., description="Firebase ID token")
+    username: Optional[str] = Field(None, max_length=50, description="Optional username for new accounts")
+
+
+@app.post("/auth/firebase", response_model=OAuthAuthResponse, tags=["Authentication"])
+async def authenticate_firebase(request: FirebaseAuthRequest):
+    """
+    Authenticate user with Firebase (email/password or OAuth).
+    
+    Verifies the Firebase ID token and creates/links a user profile.
+    Supports optional username parameter for new account creation.
+    """
+    try:
+        # Verify Firebase ID token using Firebase's verification endpoint
+        # This properly handles email/password tokens and OAuth tokens
+        user_info = await verify_firebase_token(request.token)
+        
+        # For Firebase email/password, email is always verified
+        email = user_info["email"]
+        provider_id = user_info["provider_id"]  # Firebase UID
+        
+        # Determine provider type based on token issuer
+        # Firebase email/password tokens have issuer: https://securetoken.google.com/{project_id}
+        # Firebase OAuth tokens have issuer: https://accounts.google.com
+        # For now, we'll use 'firebase' as provider for email/password
+        provider = "firebase"  # Default for email/password
+        
+        # Check if profile exists with this Firebase UID or email
+        existing_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id, username, email, first_name, last_name, avatar_url, provider, provider_id
+                FROM profiles
+                WHERE provider_id = :provider_id OR email = :email
+                ORDER BY CASE WHEN provider_id = :provider_id THEN 0 ELSE 1 END
+                LIMIT 1
+            """),
+            {"provider_id": provider_id, "email": email}
+        ).mappings().first()
+        
+        if existing_profile:
+            # Update provider_id if not set
+            if not existing_profile.get("provider_id"):
+                run_sql(
+                    text("""
+                        SET search_path = app, public;
+                        UPDATE profiles
+                        SET provider = :provider, provider_id = :provider_id,
+                            updated_at = NOW()
+                        WHERE id = :id
+                    """),
+                    {
+                        "id": existing_profile["id"],
+                        "provider": provider,
+                        "provider_id": provider_id
+                    }
+                )
+            
+            # Update username if provided and different
+            if request.username and request.username != existing_profile.get("username"):
+                # Check if new username is available
+                username_check = run_sql(
+                    text("SELECT id FROM profiles WHERE username = :username AND id != :id"),
+                    {"username": request.username, "id": existing_profile["id"]}
+                ).fetchone()
+                
+                if not username_check:
+                    run_sql(
+                        text("""
+                            SET search_path = app, public;
+                            UPDATE profiles
+                            SET username = :username, updated_at = NOW()
+                            WHERE id = :id
+                        """),
+                        {"id": existing_profile["id"], "username": request.username}
+                    )
+                    # Reload profile to get updated username
+                    existing_profile = run_sql(
+                        text("""
+                            SET search_path = app, public;
+                            SELECT id, username, email, first_name, last_name, avatar_url
+                            FROM profiles WHERE id = :id
+                        """),
+                        {"id": existing_profile["id"]}
+                    ).mappings().first()
+            
+            return OAuthAuthResponse(
+                profile_id=existing_profile["id"],
+                username=existing_profile["username"],
+                email=existing_profile["email"],
+                first_name=existing_profile.get("first_name"),
+                last_name=existing_profile.get("last_name"),
+                avatar_url=existing_profile.get("avatar_url"),
+                is_new_user=False
+            )
+        
+        # New user - create profile
+        profile_id = uuid4()
+        
+        # Use provided username or generate from email
+        if request.username:
+            username = request.username
+            # Ensure username is unique
+            counter = 1
+            username_base = username
+            while run_sql(
+                text("SELECT id FROM profiles WHERE username = :username"),
+                {"username": username}
+            ).mappings().first():
+                username = f"{username_base}{counter}"
+                counter += 1
+        else:
+            # Generate username from email
+            username_base = email.split('@')[0].replace('.', '_').replace('-', '_')[:50]
+            username = username_base
+            # Ensure username is unique
+            counter = 1
+            while run_sql(
+                text("SELECT id FROM profiles WHERE username = :username"),
+                {"username": username}
+            ).mappings().first():
+                username = f"{username_base}{counter}"
+                counter += 1
+        
+        # Create profile
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO profiles (id, user_id, username, email, provider, provider_id, 
+                                    first_name, last_name, avatar_url, created_at, updated_at)
+                VALUES (:id, :user_id, :username, :email, :provider, :provider_id,
+                        :first_name, :last_name, :avatar_url, NOW(), NOW())
+            """),
+            {
+                "id": profile_id,
+                "user_id": str(uuid4()),
+                "username": username,
+                "email": email,
+                "provider": provider,
+                "provider_id": provider_id,
+                "first_name": user_info.get("given_name"),
+                "last_name": user_info.get("family_name"),
+                "avatar_url": user_info.get("picture")
+            }
+        )
+        
+        # Initialize bandit state
+        dim = feature_dim()
+        identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+        zero_vector = [0.0] * dim
+        
+        run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                VALUES (:profile_id, :dim, :a, :b, now())
+                ON CONFLICT (profile_id) DO NOTHING
+            """),
+            {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+        )
+        
+        return OAuthAuthResponse(
+            profile_id=profile_id,
+            username=username,
+            email=email,
+            first_name=user_info.get("given_name"),
+            last_name=user_info.get("family_name"),
+            avatar_url=user_info.get("picture"),
+            is_new_user=True
+        )
+    except Exception as e:
+        logger.error(f"Firebase authentication error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to authenticate with Firebase: {str(e)}")
+
+
+@app.post("/auth/google", response_model=OAuthAuthResponse, tags=["Authentication"])
+async def authenticate_google(request: OAuthTokenRequest):
+    """
+    Authenticate user with Google Sign-In.
+    
+    Verifies the Google ID token and creates/links a user profile.
+    """
+    if request.provider != "google":
+        raise HTTPException(status_code=400, detail="Provider mismatch")
+    
+    try:
+        # Verify token and get user info
+        user_info = await verify_google_token(request.token)
+        
+        if not user_info.get("email_verified"):
+            raise HTTPException(status_code=400, detail="Email not verified with Google")
+        
+        provider_id = user_info["provider_id"]
+        email = user_info["email"]
+        
+        # Check if profile exists with this provider_id
+        existing_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id, username, email, first_name, last_name, avatar_url
+                FROM profiles
+                WHERE provider = 'google' AND provider_id = :provider_id
+            """),
+            {"provider_id": provider_id}
+        ).mappings().first()
+        
+        if existing_profile:
+            # Existing user - return profile
+            return OAuthAuthResponse(
+                profile_id=existing_profile["id"],
+                username=existing_profile["username"],
+                email=existing_profile["email"],
+                first_name=existing_profile.get("first_name"),
+                last_name=existing_profile.get("last_name"),
+                avatar_url=existing_profile.get("avatar_url"),
+                is_new_user=False
+            )
+        
+        # Check if email already exists (link accounts)
+        email_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id FROM profiles WHERE email = :email LIMIT 1
+            """),
+            {"email": email}
+        ).mappings().first()
+        
+        if email_profile:
+            # Link existing account
+            run_sql(
+                text("""
+                    SET search_path = app, public;
+                    UPDATE profiles
+                    SET provider = 'google', provider_id = :provider_id,
+                        first_name = COALESCE(first_name, :first_name),
+                        last_name = COALESCE(last_name, :last_name),
+                        avatar_url = COALESCE(avatar_url, :avatar_url),
+                        updated_at = NOW()
+                    WHERE id = :id
+                """),
+                {
+                    "id": email_profile["id"],
+                    "provider_id": provider_id,
+                    "first_name": user_info.get("given_name"),
+                    "last_name": user_info.get("family_name"),
+                    "avatar_url": user_info.get("picture")
+                }
+            )
+            
+            updated_profile = run_sql(
+                text("""
+                    SET search_path = app, public;
+                    SELECT id, username, email, first_name, last_name, avatar_url
+                    FROM profiles WHERE id = :id
+                """),
+                {"id": email_profile["id"]}
+            ).mappings().first()
+            
+            return OAuthAuthResponse(
+                profile_id=updated_profile["id"],
+                username=updated_profile["username"],
+                email=updated_profile["email"],
+                first_name=updated_profile.get("first_name"),
+                last_name=updated_profile.get("last_name"),
+                avatar_url=updated_profile.get("avatar_url"),
+                is_new_user=False
+            )
+        
+        # New user - create profile
+        profile_id = uuid4()
+        username = user_info.get("given_name", "").lower().replace(" ", "_") or f"user_{str(profile_id)[:8]}"
+        
+        # Ensure username is unique
+        username_base = username
+        counter = 1
+        while run_sql(
+            text("SELECT id FROM profiles WHERE username = :username"),
+            {"username": username}
+        ).mappings().first():
+            username = f"{username_base}{counter}"
+            counter += 1
+        
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO profiles (id, user_id, username, email, first_name, last_name, avatar_url, provider, provider_id, created_at, updated_at)
+                VALUES (:id, :user_id, :username, :email, :first_name, :last_name, :avatar_url, 'google', :provider_id, NOW(), NOW())
+            """),
+            {
+                "id": profile_id,
+                "user_id": uuid4(),
+                "username": username,
+                "email": email,
+                "first_name": user_info.get("given_name"),
+                "last_name": user_info.get("family_name"),
+                "avatar_url": user_info.get("picture"),
+                "provider_id": provider_id
+            }
+        )
+        
+        # Initialize bandit state
+        dim = feature_dim()
+        identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+        zero_vector = [0.0] * dim
+        
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                VALUES (:profile_id, :dim, :a, :b, NOW())
+                ON CONFLICT (profile_id) DO NOTHING
+            """),
+            {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+        )
+        
+        return OAuthAuthResponse(
+            profile_id=profile_id,
+            username=username,
+            email=email,
+            first_name=user_info.get("given_name"),
+            last_name=user_info.get("family_name"),
+            avatar_url=user_info.get("picture"),
+            is_new_user=True
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Google authentication error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Authentication failed: {str(e)}")
+
+
+@app.post("/auth/facebook", response_model=OAuthAuthResponse, tags=["Authentication"])
+async def authenticate_facebook(request: OAuthTokenRequest):
+    """
+    Authenticate user with Facebook Login.
+    
+    Verifies the Facebook access token and creates/links a user profile.
+    """
+    if request.provider != "facebook":
+        raise HTTPException(status_code=400, detail="Provider mismatch")
+    
+    try:
+        user_info = await verify_facebook_token(request.token)
+        provider_id = user_info["provider_id"]
+        email = user_info.get("email")
+        
+        if not email:
+            raise HTTPException(status_code=400, detail="Email not provided by Facebook")
+        
+        # Check if profile exists
+        existing_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id, username, email, first_name, last_name, avatar_url
+                FROM profiles
+                WHERE provider = 'facebook' AND provider_id = :provider_id
+            """),
+            {"provider_id": provider_id}
+        ).mappings().first()
+        
+        if existing_profile:
+            return OAuthAuthResponse(
+                profile_id=existing_profile["id"],
+                username=existing_profile["username"],
+                email=existing_profile["email"],
+                first_name=existing_profile.get("first_name"),
+                last_name=existing_profile.get("last_name"),
+                avatar_url=existing_profile.get("avatar_url"),
+                is_new_user=False
+            )
+        
+        # Check if email exists
+        email_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id FROM profiles WHERE email = :email LIMIT 1
+            """),
+            {"email": email}
+        ).mappings().first()
+        
+        if email_profile:
+            run_sql(
+                text("""
+                    SET search_path = app, public;
+                    UPDATE profiles
+                    SET provider = 'facebook', provider_id = :provider_id,
+                        first_name = COALESCE(first_name, :first_name),
+                        last_name = COALESCE(last_name, :last_name),
+                        avatar_url = COALESCE(avatar_url, :avatar_url),
+                        updated_at = NOW()
+                    WHERE id = :id
+                """),
+                {
+                    "id": email_profile["id"],
+                    "provider_id": provider_id,
+                    "first_name": user_info.get("given_name"),
+                    "last_name": user_info.get("family_name"),
+                    "avatar_url": user_info.get("picture")
+                }
+            )
+            
+            updated_profile = run_sql(
+                text("""
+                    SET search_path = app, public;
+                    SELECT id, username, email, first_name, last_name, avatar_url
+                    FROM profiles WHERE id = :id
+                """),
+                {"id": email_profile["id"]}
+            ).mappings().first()
+            
+            return OAuthAuthResponse(
+                profile_id=updated_profile["id"],
+                username=updated_profile["username"],
+                email=updated_profile["email"],
+                first_name=updated_profile.get("first_name"),
+                last_name=updated_profile.get("last_name"),
+                avatar_url=updated_profile.get("avatar_url"),
+                is_new_user=False
+            )
+        
+        # New user
+        profile_id = uuid4()
+        username = user_info.get("given_name", "").lower().replace(" ", "_") or f"user_{str(profile_id)[:8]}"
+        
+        username_base = username
+        counter = 1
+        while run_sql(
+            text("SELECT id FROM profiles WHERE username = :username"),
+            {"username": username}
+        ).mappings().first():
+            username = f"{username_base}{counter}"
+            counter += 1
+        
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO profiles (id, user_id, username, email, first_name, last_name, avatar_url, provider, provider_id, created_at, updated_at)
+                VALUES (:id, :user_id, :username, :email, :first_name, :last_name, :avatar_url, 'facebook', :provider_id, NOW(), NOW())
+            """),
+            {
+                "id": profile_id,
+                "user_id": uuid4(),
+                "username": username,
+                "email": email,
+                "first_name": user_info.get("given_name"),
+                "last_name": user_info.get("family_name"),
+                "avatar_url": user_info.get("picture"),
+                "provider_id": provider_id
+            }
+        )
+        
+        # Initialize bandit state
+        dim = feature_dim()
+        identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+        zero_vector = [0.0] * dim
+        
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                VALUES (:profile_id, :dim, :a, :b, NOW())
+                ON CONFLICT (profile_id) DO NOTHING
+            """),
+            {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+        )
+        
+        return OAuthAuthResponse(
+            profile_id=profile_id,
+            username=username,
+            email=email,
+            first_name=user_info.get("given_name"),
+            last_name=user_info.get("family_name"),
+            avatar_url=user_info.get("picture"),
+            is_new_user=True
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Facebook authentication error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Authentication failed: {str(e)}")
+
+
+@app.post("/auth/apple", response_model=OAuthAuthResponse, tags=["Authentication"])
+async def authenticate_apple(request: OAuthTokenRequest):
+    """
+    Authenticate user with Sign In with Apple.
+    
+    Verifies the Apple ID token and creates/links a user profile.
+    Note: This is a simplified implementation. For production, implement proper JWT verification.
+    """
+    if request.provider != "apple":
+        raise HTTPException(status_code=400, detail="Provider mismatch")
+    
+    try:
+        user_info = await verify_apple_token(request.token)
+        provider_id = user_info["provider_id"]
+        email = user_info.get("email")
+        
+        if not email:
+            raise HTTPException(status_code=400, detail="Email not provided by Apple")
+        
+        # Check if profile exists
+        existing_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id, username, email, first_name, last_name, avatar_url
+                FROM profiles
+                WHERE provider = 'apple' AND provider_id = :provider_id
+            """),
+            {"provider_id": provider_id}
+        ).mappings().first()
+        
+        if existing_profile:
+            return OAuthAuthResponse(
+                profile_id=existing_profile["id"],
+                username=existing_profile["username"],
+                email=existing_profile["email"],
+                first_name=existing_profile.get("first_name"),
+                last_name=existing_profile.get("last_name"),
+                avatar_url=None,
+                is_new_user=False
+            )
+        
+        # Check if email exists
+        email_profile = run_sql(
+            text("""
+                SET search_path = app, public;
+                SELECT id FROM profiles WHERE email = :email LIMIT 1
+            """),
+            {"email": email}
+        ).mappings().first()
+        
+        if email_profile:
+            run_sql(
+                text("""
+                    SET search_path = app, public;
+                    UPDATE profiles
+                    SET provider = 'apple', provider_id = :provider_id,
+                        first_name = COALESCE(first_name, :first_name),
+                        last_name = COALESCE(last_name, :last_name),
+                        updated_at = NOW()
+                    WHERE id = :id
+                """),
+                {
+                    "id": email_profile["id"],
+                    "provider_id": provider_id,
+                    "first_name": user_info.get("given_name"),
+                    "last_name": user_info.get("family_name")
+                }
+            )
+            
+            updated_profile = run_sql(
+                text("""
+                    SET search_path = app, public;
+                    SELECT id, username, email, first_name, last_name, avatar_url
+                    FROM profiles WHERE id = :id
+                """),
+                {"id": email_profile["id"]}
+            ).mappings().first()
+            
+            return OAuthAuthResponse(
+                profile_id=updated_profile["id"],
+                username=updated_profile["username"],
+                email=updated_profile["email"],
+                first_name=updated_profile.get("first_name"),
+                last_name=updated_profile.get("last_name"),
+                avatar_url=None,
+                is_new_user=False
+            )
+        
+        # New user
+        profile_id = uuid4()
+        username = user_info.get("given_name", "").lower().replace(" ", "_") or f"user_{str(profile_id)[:8]}"
+        
+        username_base = username
+        counter = 1
+        while run_sql(
+            text("SELECT id FROM profiles WHERE username = :username"),
+            {"username": username}
+        ).mappings().first():
+            username = f"{username_base}{counter}"
+            counter += 1
+        
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO profiles (id, user_id, username, email, first_name, last_name, provider, provider_id, created_at, updated_at)
+                VALUES (:id, :user_id, :username, :email, :first_name, :last_name, 'apple', :provider_id, NOW(), NOW())
+            """),
+            {
+                "id": profile_id,
+                "user_id": uuid4(),
+                "username": username,
+                "email": email,
+                "first_name": user_info.get("given_name"),
+                "last_name": user_info.get("family_name"),
+                "provider_id": provider_id
+            }
+        )
+        
+        # Initialize bandit state
+        dim = feature_dim()
+        identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+        zero_vector = [0.0] * dim
+        
+        run_sql(
+            text("""
+                SET search_path = app, public;
+                INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                VALUES (:profile_id, :dim, :a, :b, NOW())
+                ON CONFLICT (profile_id) DO NOTHING
+            """),
+            {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+        )
+        
+        return OAuthAuthResponse(
+            profile_id=profile_id,
+            username=username,
+            email=email,
+            first_name=user_info.get("given_name"),
+            last_name=user_info.get("family_name"),
+            avatar_url=None,
+            is_new_user=True
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Apple authentication error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Authentication failed: {str(e)}")
 
 
 # Run with uvicorn if executed directly

@@ -1,6 +1,6 @@
 import { EventItem, Category } from "@/types/event";
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE || "/api").replace(
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000").replace(
   /\/$/,
   ""
 );
@@ -185,6 +185,15 @@ export interface ProfileResponse {
   id: string;
 }
 
+export interface ProfileDetails {
+  id: string;
+  username: string | null;
+  email: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  avatar_url: string | null;
+}
+
 export interface Interest {
   id: string;
   slug: string;
@@ -213,6 +222,74 @@ export interface UserInterest {
 
 export interface UserInterestsResponse {
   interests: UserInterest[];
+}
+
+export interface OAuthAuthResponse {
+  profile_id: string;
+  username: string;
+  email: string;
+  first_name?: string;
+  last_name?: string;
+  avatar_url?: string;
+  is_new_user: boolean;
+}
+
+export async function authenticateOAuth(
+  provider: "google" | "facebook" | "apple" | "firebase",
+  token: string,
+  username?: string
+): Promise<OAuthAuthResponse> {
+  try {
+    // Use firebase endpoint for Firebase tokens, otherwise use provider endpoint
+    const endpoint = provider === "firebase" ? "firebase" : provider;
+    const body: any = {
+      token,
+    };
+    
+    // For Firebase, include username if provided
+    if (provider === "firebase" && username) {
+      body.username = username;
+    } else if (provider !== "firebase") {
+      body.provider = provider;
+    }
+    
+    const response = await fetch(`${API_BASE_URL}/auth/${endpoint}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to authenticate with ${provider}: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error(`Error authenticating with ${provider}:`, error);
+    throw error;
+  }
+}
+
+export async function getProfile(profileId: string): Promise<ProfileDetails> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/profiles/${profileId}`);
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get profile: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting profile:", error);
+    throw error;
+  }
 }
 
 export async function createProfile(
@@ -619,10 +696,42 @@ export async function checkBookmarkStatus(
   eventId: string
 ): Promise<boolean> {
   try {
-    const activity = await getUserActivity(profileId);
-    return activity.bookmarked.some((event: any) => event.id === eventId);
+    // Don't make request if profileId or eventId is invalid
+    if (!profileId || !eventId) {
+      return false;
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/bookmarks/${eventId}`,
+      {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+
+    if (!response.ok) {
+      // If profile doesn't exist or other error, return false
+      if (response.status === 404) {
+        return false;
+      }
+      // Don't throw error, just return false for any other error
+      console.warn(`Failed to check bookmark status: ${response.status} ${response.statusText}`);
+      return false;
+    }
+
+    const data = await response.json();
+    return data.is_bookmarked || false;
   } catch (error) {
-    console.error("Error checking bookmark status:", error);
+    // Silently fail - don't log network errors as they're expected when backend is unavailable
+    // Only log unexpected errors
+    if (error instanceof TypeError && error.message.includes('fetch')) {
+      // Network error - backend might be unavailable
+      console.warn('Backend unavailable for bookmark check');
+    } else {
+      console.error('Error checking bookmark status:', error);
+    }
     return false;
   }
 }

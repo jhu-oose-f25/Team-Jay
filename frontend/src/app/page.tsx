@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { EventGrid } from "@/components/event-grid";
 import { FilterBar, NoiseLevel, GroupType } from "@/components/filter-bar";
 import { ErrorState } from "@/components/error-state";
@@ -13,6 +14,7 @@ import { useProfile } from "@/contexts/profile-context";
 import { InterestsPicker } from "@/components/interests-picker";
 
 export default function Home() {
+  const router = useRouter();
   const [events, setEvents] = useState<EventItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -24,6 +26,13 @@ export default function Home() {
   const [showInterestsPicker, setShowInterestsPicker] = useState(false);
   const { search } = useSearch();
   const { profileId, userInterests, isLoading: profileLoading } = useProfile();
+
+  // Redirect to login if not logged in
+  useEffect(() => {
+    if (!profileLoading && !profileId) {
+      router.push('/login');
+    }
+  }, [profileId, profileLoading, router]);
 
   // Filter state
   const [filters, setFilters] = useState<{
