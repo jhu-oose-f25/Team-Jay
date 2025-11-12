@@ -1,11 +1,5 @@
 # Baltimore Events App
 
-A full-stack events discovery platform for Baltimore with AI-powered personalized recommendations.
-
-**Tech Stack:** Next.js · Python FastAPI · PostgreSQL · LinUCB Bandit Algorithm
-
----
-
 ### Prerequisites
 
 - Python 3.8+
@@ -31,7 +25,7 @@ chmod +x start-fullstack.sh
 
 **Stop:** Press `Ctrl+C`
 
----
+Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
 
 ## 📋 Development by Iteration
 
@@ -79,6 +73,7 @@ chmod +x start-fullstack.sh
 - ✅ Filter by anticipated noise level
 
 **Testable Features:**
+
 - **Multi-Source Events:** Ticketmaster and JHU Events (different sources)
 - **Smart Categories:** JHU music events show as "Music", film screenings as "Film" (AI-classified)
 - **Keyword Search:** Search bar finds events by description
@@ -87,9 +82,42 @@ chmod +x start-fullstack.sh
 - **Noise Level Filter:** Filter by quiet/medium/loud events
 - **Group Level Filter:** Filter by small group/large
 
+---
 
+### **Iteration 4 — Authentication & Social Features**
 
+Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
 
+**User Stories:**
+
+- ✅ Create account and log in to save preferences
+- ✅ Save events to personal collections
+- ✅ Connect with friends and see their saved events
+
+**Testable Features:**
+
+**1. Authentication:**
+
+- Create account
+
+**2. Event Collections:**
+
+- Click bookmark icon on any event card to save to collection
+- Click user icon (top right) → "My Collections" to view saved events
+- Bookmarked events persist after logout/login
+- Remove events from collection by clicking bookmark icon again
+
+**3. Social Features (Friend Requests):**
+
+- **Setup:** Create two accounts
+- **Send Friend Request:**
+  - Log in as User 1
+  - Search for User 2's profile and send request
+- **Accept Friend Request:**
+  - Log out and log in as User 2
+  - Navigate to profile page and accept pending request
+- **View Friend's Collections:**
+  - As User 1, navigate to User 2's profile and view their collection
 
 ## 🔌 API Endpoints
 
