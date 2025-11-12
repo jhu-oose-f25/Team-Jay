@@ -2538,91 +2538,92 @@ def get_user_activity(
     
     now = datetime.now(timezone.utc)
     
-    # Verify profile exists (within a quick check)
-    with engine.begin() as conn:
+    # Use a single connection context for all queries
+    with engine.connect() as conn:
+        # Verify profile exists
         profile_check = conn.execute(
             text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
             {"pid": effective_profile_id},
         ).fetchone()
         if not profile_check:
             raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
-    
-    # Get bookmarked events
-    bookmarked_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   b.created_at AS bookmarked_at
-            FROM bookmarks b
-            JOIN events e ON e.id = b.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE b.profile_id = :pid
-            ORDER BY b.created_at DESC
-        """),
-        {"pid": effective_profile_id},
-    ).mappings().all()
-    
-    # Get interested events (status = 'interested')
-    interested_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   a.status, a.created_at AS marked_at
-            FROM attendance a
-            JOIN events e ON e.id = a.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE a.profile_id = :pid AND a.status = 'interested'
-            ORDER BY e.start_at ASC
-        """),
-        {"pid": effective_profile_id},
-    ).mappings().all()
-    
-    # Get attending events (status = 'attending', future events)
-    attending_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   a.status, a.created_at AS marked_at
-            FROM attendance a
-            JOIN events e ON e.id = a.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
-            ORDER BY e.start_at ASC
-        """),
-        {"pid": effective_profile_id, "now": now},
-    ).mappings().all()
-    
-    # Get attended events (status = 'attended' or past events with status = 'attending')
-    attended_events = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                   c.name AS category, e.venue_name, e.city, e.state,
-                   e.provider, e.organizer_name, e.group_type, e.noise_level,
-                   a.status, a.created_at AS marked_at
-            FROM attendance a
-            JOIN events e ON e.id = a.event_id
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE a.profile_id = :pid 
-              AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
-            ORDER BY e.start_at DESC
-        """),
-        {"pid": effective_profile_id, "now": now},
-    ).mappings().all()
-    
-    return {
-        "profile_id": str(effective_profile_id),
-        "bookmarked": [dict(r) for r in bookmarked_events],
-        "interested": [dict(r) for r in interested_events],
-        "attending": [dict(r) for r in attending_events],
-        "attended": [dict(r) for r in attended_events],
-    }
+        
+        # Get bookmarked events
+        bookmarked_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       b.created_at AS bookmarked_at
+                FROM bookmarks b
+                JOIN events e ON e.id = b.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE b.profile_id = :pid
+                ORDER BY b.created_at DESC
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().all()
+        
+        # Get interested events (status = 'interested')
+        interested_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       a.status, a.created_at AS marked_at
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE a.profile_id = :pid AND a.status = 'interested'
+                ORDER BY e.start_at ASC
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().all()
+        
+        # Get attending events (status = 'attending', future events)
+        attending_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       a.status, a.created_at AS marked_at
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
+                ORDER BY e.start_at ASC
+            """),
+            {"pid": effective_profile_id, "now": now},
+        ).mappings().all()
+        
+        # Get attended events (status = 'attended' or past events with status = 'attending')
+        attended_events = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                       c.name AS category, e.venue_name, e.city, e.state,
+                       e.provider, e.organizer_name, e.group_type, e.noise_level,
+                       a.status, a.created_at AS marked_at
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE a.profile_id = :pid 
+                  AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
+                ORDER BY e.start_at DESC
+            """),
+            {"pid": effective_profile_id, "now": now},
+        ).mappings().all()
+        
+        return {
+            "profile_id": str(effective_profile_id),
+            "bookmarked": [dict(r) for r in bookmarked_events],
+            "interested": [dict(r) for r in interested_events],
+            "attending": [dict(r) for r in attending_events],
+            "attended": [dict(r) for r in attended_events],
+        }
 
 
 @app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
