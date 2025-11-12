@@ -42,6 +42,7 @@ export interface FilterBarProps {
       | "distance"
       | "title_asc"
       | "title_desc";
+    bookmarkedOnly?: boolean;
   };
   onChange?: (next: FilterBarProps["value"]) => void;
   onClear?: () => void;
@@ -279,10 +280,28 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     (value.groupTypes?.length || 0) +
     (value.datePreset && value.datePreset !== "All" ? 1 : 0) +
     (value.distance ? 1 : 0) +
-    (value.rankBy && value.rankBy !== "score" ? 1 : 0);
+    (value.rankBy && value.rankBy !== "score" ? 1 : 0) +
+    (value.bookmarkedOnly ? 1 : 0);
 
   const FilterContent = () => (
     <div className="space-y-4">
+      {/* Favorites Only */}
+      <div className="flex items-center space-x-2">
+        <Checkbox
+          id="bookmarked-only-mobile"
+          checked={value.bookmarkedOnly || false}
+          onCheckedChange={(checked) =>
+            onChange?.({ ...value, bookmarkedOnly: checked as boolean })
+          }
+        />
+        <label
+          htmlFor="bookmarked-only-mobile"
+          className="text-sm font-medium text-[var(--fg)] cursor-pointer"
+        >
+          ⭐ Show Favorites Only
+        </label>
+      </div>
+
       {/* Date Preset */}
       <div>
         <label className="text-sm font-medium text-[var(--fg)] mb-2 block">
@@ -414,6 +433,23 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     <div className="bg-white/50 backdrop-blur-sm border border-border/50 rounded-card p-4 mb-8">
       {/* Desktop Layout */}
       <div className="hidden md:block">
+        {/* Favorites Only Checkbox */}
+        <div className="mb-4 flex items-center space-x-2">
+          <Checkbox
+            id="bookmarked-only"
+            checked={value.bookmarkedOnly || false}
+            onCheckedChange={(checked) =>
+              onChange?.({ ...value, bookmarkedOnly: checked as boolean })
+            }
+          />
+          <label
+            htmlFor="bookmarked-only"
+            className="text-sm font-medium text-[var(--fg)] cursor-pointer"
+          >
+            ⭐ Show Favorites Only
+          </label>
+        </div>
+        
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-4">
           {/* Date Preset */}
           <div>
@@ -633,6 +669,11 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
+            {value.bookmarkedOnly && (
+              <Badge className="text-xs border transition-colors bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20">
+                ⭐ Favorites Only
+              </Badge>
+            )}
             {value.datePreset && value.datePreset !== "All" && (
               <Badge
                 className={`text-xs border transition-colors ${getDatePresetBadgeStyle(
@@ -713,6 +754,11 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters Display */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
+            {value.bookmarkedOnly && (
+              <Badge className="text-xs border transition-colors bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20">
+                ⭐ Favorites Only
+              </Badge>
+            )}
             {value.datePreset && value.datePreset !== "All" && (
               <Badge
                 className={`text-xs border transition-colors ${getDatePresetBadgeStyle(
