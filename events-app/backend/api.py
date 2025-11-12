@@ -2730,16 +2730,18 @@ def check_bookmark(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    bookmark = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT 1 FROM bookmarks
-            WHERE profile_id = :pid AND event_id = :eid
-        """),
-        {"pid": effective_profile_id, "eid": event_id},
-    ).fetchone()
+    with engine.begin() as conn:
+        result = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT 1 FROM bookmarks
+                WHERE profile_id = :pid AND event_id = :eid
+            """),
+            {"pid": effective_profile_id, "eid": event_id},
+        )
+        bookmark_exists = result.fetchone() is not None
     
-    return {"is_bookmarked": bookmark is not None}
+    return {"is_bookmarked": bookmark_exists}
 
 
 @app.delete("/profiles/{profile_id}/bookmarks/{event_id}", status_code=200, tags=["Profiles", "Bookmarks"])
