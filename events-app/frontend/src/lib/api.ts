@@ -85,6 +85,7 @@ export async function fetchEventsFromAPI(
     profileId?: string;
     strategy?: "bandit" | "classic";
     explain?: boolean;
+    bookmarkedOnly?: boolean;
   }
 ): Promise<{ items: EventItem[]; total: number; totalPages?: number }> {
   try {
@@ -128,6 +129,9 @@ export async function fetchEventsFromAPI(
     }
     if (filters?.explain) {
       params.append("explain", filters.explain.toString());
+    }
+    if (filters?.bookmarkedOnly) {
+      params.append("bookmarked_only", "true");
     }
 
     const response = await fetch(

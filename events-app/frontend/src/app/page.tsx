@@ -117,6 +117,7 @@ export default function Home() {
             profileId: profileId || undefined,
             strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
+            bookmarkedOnly: filters.bookmarkedOnly,
           });
 
           // Set backend as connected
