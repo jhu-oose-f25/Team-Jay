@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Literal
 from fastapi import FastAPI, Query, HTTPException, Header, Request
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +12,7 @@ import logging
 import time
 import os
 import httpx
+import traceback
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -52,6 +55,78 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ========================================
+# GLOBAL EXCEPTION HANDLERS
+# ========================================
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """
+    Global exception handler to ensure CORS headers are always included,
+    even when unhandled exceptions occur.
+    Note: HTTPException and RequestValidationError are handled by specific handlers.
+    """
+    # Don't handle HTTPException here - it has its own handler
+    if isinstance(exc, HTTPException):
+        raise exc
+    
+    logger.error(f"Unhandled exception: {str(exc)}\n{traceback.format_exc()}")
+    
+    # Create JSON response with error details
+    response = JSONResponse(
+        status_code=500,
+        content={
+            "detail": f"Internal server error: {str(exc)}" if str(exc) else "Internal server error"
+        }
+    )
+    
+    # Add CORS headers manually to ensure they're present
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Credentials"] = "true"
+    response.headers["Access-Control-Allow-Methods"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "*"
+    
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """
+    Handler for HTTPException to ensure CORS headers are included.
+    """
+    response = JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail}
+    )
+    
+    # Add CORS headers manually
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Credentials"] = "true"
+    response.headers["Access-Control-Allow-Methods"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "*"
+    
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """
+    Handler for validation errors to ensure CORS headers are included.
+    """
+    response = JSONResponse(
+        status_code=422,
+        content={"detail": exc.errors()}
+    )
+    
+    # Add CORS headers manually
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Credentials"] = "true"
+    response.headers["Access-Control-Allow-Methods"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "*"
+    
+    return response
 
 
 # ========================================
@@ -1181,7 +1256,11 @@ def search_events_combined(
         params["limit"] = limit
         params["offset"] = offset
         
-        rows = run_sql(sql, params).mappings().all()
+        # Execute query and fetch all rows while connection is open
+        with engine.begin() as conn:
+            result = conn.execution_options(stream_results=False).execute(sql, params)
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
         
         # Build response
         items = [
@@ -1387,6 +1466,86 @@ def create_profile_mock(
         created_at=datetime.now(),
         updated_at=datetime.now(),
     )
+
+@app.get("/profiles/search", response_model=FollowListResponse, tags=["Profiles", "Search"])
+def search_profiles(
+    q: Optional[str] = Query(None, description="Search query (username or email)"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum number of results"),
+    x_profile_id: Optional[str] = Header(None, description="Current user's profile ID (to exclude from results)"),
+):
+    """
+    Search for profiles by username or email.
+    
+    Returns a list of profiles matching the search query.
+    Excludes the current user from results if x_profile_id is provided.
+    """
+    # Handle empty or missing query gracefully
+    if not q or len(q.strip()) < 1:
+        return FollowListResponse(items=[], total=0)
+    
+    search_term = f"%{q.strip().lower()}%"
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    
+    # Build query to search by username or email
+    # Use ILIKE for case-insensitive search
+    query = text("""
+        SET search_path = app, public;
+        SELECT 
+            id,
+            username,
+            first_name,
+            last_name,
+            avatar_url,
+            bio,
+            email
+        FROM profiles
+        WHERE (
+            LOWER(username) LIKE :search_term
+            OR LOWER(email) LIKE :search_term
+        )
+        AND (:exclude_id IS NULL OR id != :exclude_id)
+        ORDER BY 
+            CASE 
+                WHEN LOWER(username) = LOWER(:exact_term) THEN 1
+                WHEN LOWER(username) LIKE LOWER(:exact_term) || '%' THEN 2
+                WHEN LOWER(email) = LOWER(:exact_term) THEN 3
+                ELSE 4
+            END,
+            username ASC
+        LIMIT :limit
+    """)
+    
+    exact_term = q.strip()
+    # Fetch all data while connection is open
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(
+            query,
+            {
+                "search_term": search_term,
+                "exact_term": exact_term,
+                "exclude_id": header_profile_id if header_profile_id else None,
+                "limit": limit,
+            }
+        )
+        # Fetch all rows first, then convert to dictionaries while connection is still open
+        # This ensures all data is fetched before the connection closes
+        all_rows = result.fetchall()
+        rows = [dict(row._mapping) for row in all_rows]
+    
+    items = [
+        ProfileSummary(
+            id=r["id"],
+            username=r["username"] or "Unknown",
+            first_name=r.get("first_name"),
+            last_name=r.get("last_name"),
+            avatar_url=r.get("avatar_url"),
+            bio=r.get("bio"),
+        )
+        for r in rows
+    ]
+    
+    return FollowListResponse(items=items, total=len(items))
+
 
 @app.get("/profiles/{profile_id}", tags=["Profiles"])
 def get_profile(
@@ -1792,10 +1951,10 @@ def follow_user(
     x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
 ):
     """
-    Follow a user.
+    Send a follow request to a user.
     
-    Creates a follow relationship where profile_id follows target_profile_id.
-    Returns an error if trying to follow yourself or if already following.
+    Creates a follow request that requires approval from the target user.
+    Returns an error if trying to follow yourself, if already following, or if a request already exists.
     """
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
@@ -1819,27 +1978,254 @@ def follow_user(
     if not target_check:
         raise HTTPException(status_code=404, detail=f"Profile {target_profile_id} not found")
     
-    # Check if already following
-    existing = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
+    # Check if already following (approved)
+    existing_follow = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid AND status = 'approved'"),
         {"fid": effective_profile_id, "tid": target_profile_id},
     ).fetchone()
-    if existing:
+    if existing_follow:
         raise HTTPException(status_code=400, detail="Already following this user")
     
-    # Create follow relationship
+    # Check if request already exists
+    existing_request = run_sql(
+        text("set search_path=app,public; SELECT id, status FROM follow_requests WHERE requester_id = :fid AND target_id = :tid"),
+        {"fid": effective_profile_id, "tid": target_profile_id},
+    ).fetchone()
+    if existing_request:
+        if existing_request[1] == 'pending':
+            raise HTTPException(status_code=400, detail="Follow request already pending")
+        elif existing_request[1] == 'rejected':
+            raise HTTPException(status_code=400, detail="Follow request was rejected. Please wait before requesting again.")
+    
+    # Create follow request
     try:
-        run_sql(
+        with engine.begin() as conn:
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO follow_requests (requester_id, target_id, status, created_at, updated_at)
+                    VALUES (:fid, :tid, 'pending', now(), now())
+                    RETURNING id
+                """),
+                {"fid": effective_profile_id, "tid": target_profile_id},
+            )
+            request_id = result.scalar_one()
+        
+        return {
+            "message": "Follow request sent. Waiting for approval.",
+            "request_id": str(request_id),
+            "requester_id": str(effective_profile_id),
+            "target_id": str(target_profile_id),
+            "status": "pending"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to send follow request: {str(e)}")
+
+
+@app.post("/profiles/{profile_id}/follow-requests/{request_id}/approve", status_code=200, tags=["Profiles", "Follow"])
+def approve_follow_request(
+    profile_id: UUID,
+    request_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """
+    Approve a follow request.
+    
+    Only the target user (the one being followed) can approve the request.
+    This creates an approved follow relationship.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Get the request and verify it exists and belongs to this user
+    with engine.begin() as conn:
+        result = conn.execute(
             text("""
                 set search_path=app,public;
-                INSERT INTO follows (id, follower_id, following_id, created_at)
-                VALUES (gen_random_uuid(), :fid, :tid, now())
+                SELECT requester_id, target_id, status
+                FROM follow_requests
+                WHERE id = :req_id AND target_id = :pid
             """),
-            {"fid": effective_profile_id, "tid": target_profile_id},
+            {"req_id": request_id, "pid": effective_profile_id},
         )
-        return {"message": "Successfully followed user", "follower_id": str(effective_profile_id), "following_id": str(target_profile_id)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to follow user: {str(e)}")
+        request_data = result.fetchone()
+        
+        if not request_data:
+            raise HTTPException(status_code=404, detail="Follow request not found or you don't have permission to approve it")
+        
+        requester_id, target_id, status = request_data
+        
+        if status != 'pending':
+            raise HTTPException(status_code=400, detail=f"Follow request is already {status}")
+        
+        # Update request status to approved
+        conn.execute(
+            text("""
+                set search_path=app,public;
+                UPDATE follow_requests
+                SET status = 'approved', updated_at = now()
+                WHERE id = :req_id
+            """),
+            {"req_id": request_id},
+        )
+        
+        # Create approved follow relationship
+        conn.execute(
+            text("""
+                set search_path=app,public;
+                INSERT INTO follows (id, follower_id, following_id, status, created_from_request_id, created_at)
+                VALUES (gen_random_uuid(), :fid, :tid, 'approved', :req_id, now())
+                ON CONFLICT (follower_id, following_id) DO UPDATE
+                SET status = 'approved', created_from_request_id = :req_id
+            """),
+            {"fid": requester_id, "tid": target_id, "req_id": request_id},
+        )
+        
+        # Create reciprocal follow so both users can view each other's activity
+        conn.execute(
+            text("""
+                set search_path=app,public;
+                INSERT INTO follows (id, follower_id, following_id, status, created_from_request_id, created_at)
+                VALUES (gen_random_uuid(), :tid, :fid, 'approved', :req_id, now())
+                ON CONFLICT (follower_id, following_id) DO UPDATE
+                SET status = 'approved', created_from_request_id = :req_id
+            """),
+            {"fid": requester_id, "tid": target_id, "req_id": request_id},
+        )
+    
+    return {
+        "message": "Follow request approved",
+        "request_id": str(request_id),
+        "requester_id": str(requester_id),
+        "target_id": str(target_id),
+        "status": "approved"
+    }
+
+
+@app.post("/profiles/{profile_id}/follow-requests/{request_id}/reject", status_code=200, tags=["Profiles", "Follow"])
+def reject_follow_request(
+    profile_id: UUID,
+    request_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """
+    Reject a follow request.
+    
+    Only the target user (the one being followed) can reject the request.
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Get the request and verify it exists and belongs to this user
+    with engine.begin() as conn:
+        result = conn.execute(
+            text("""
+                set search_path=app,public;
+                SELECT requester_id, target_id, status
+                FROM follow_requests
+                WHERE id = :req_id AND target_id = :pid
+            """),
+            {"req_id": request_id, "pid": effective_profile_id},
+        )
+        request_data = result.fetchone()
+        
+        if not request_data:
+            raise HTTPException(status_code=404, detail="Follow request not found or you don't have permission to reject it")
+        
+        requester_id, target_id, status = request_data
+        
+        if status != 'pending':
+            raise HTTPException(status_code=400, detail=f"Follow request is already {status}")
+        
+        # Update request status to rejected
+        conn.execute(
+            text("""
+                set search_path=app,public;
+                UPDATE follow_requests
+                SET status = 'rejected', updated_at = now()
+                WHERE id = :req_id
+            """),
+            {"req_id": request_id},
+        )
+    
+    return {
+        "message": "Follow request rejected",
+        "request_id": str(request_id),
+        "requester_id": str(requester_id),
+        "target_id": str(target_id),
+        "status": "rejected"
+    }
+
+
+@app.get("/profiles/{profile_id}/follow-requests", tags=["Profiles", "Follow"])
+def get_follow_requests(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    type: str = Query("received", description="Type of requests: 'received' (incoming) or 'sent' (outgoing)"),
+):
+    """
+    Get follow requests for a profile.
+    
+    Returns pending follow requests - either received (incoming) or sent (outgoing).
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    if type not in ['received', 'sent']:
+        raise HTTPException(status_code=400, detail="Type must be 'received' or 'sent'")
+    
+    # Get follow requests
+    with engine.begin() as conn:
+        if type == 'received':
+            # Incoming requests (where this user is the target)
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT fr.id, fr.requester_id, fr.target_id, fr.status, fr.created_at,
+                           p.username, p.first_name, p.last_name, p.avatar_url, p.bio
+                    FROM follow_requests fr
+                    JOIN profiles p ON p.id = fr.requester_id
+                    WHERE fr.target_id = :pid AND fr.status = 'pending'
+                    ORDER BY fr.created_at DESC
+                """),
+                {"pid": effective_profile_id},
+            )
+        else:
+            # Outgoing requests (where this user is the requester)
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT fr.id, fr.requester_id, fr.target_id, fr.status, fr.created_at,
+                           p.username, p.first_name, p.last_name, p.avatar_url, p.bio
+                    FROM follow_requests fr
+                    JOIN profiles p ON p.id = fr.target_id
+                    WHERE fr.requester_id = :pid AND fr.status = 'pending'
+                    ORDER BY fr.created_at DESC
+                """),
+                {"pid": effective_profile_id},
+            )
+        
+        all_rows = result.fetchall()
+        rows = [dict(row._mapping) for row in all_rows]
+    
+    items = [
+        {
+            "request_id": str(r["id"]),
+            "profile": {
+                "id": str(r["requester_id"] if type == 'received' else r["target_id"]),
+                "username": r["username"],
+                "first_name": r.get("first_name"),
+                "last_name": r.get("last_name"),
+                "avatar_url": r.get("avatar_url"),
+                "bio": r.get("bio"),
+            },
+            "status": r["status"],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        }
+        for r in rows
+    ]
+    
+    return {"items": items, "total": len(items)}
 
 
 @app.delete("/profiles/{profile_id}/follow/{target_profile_id}", status_code=200, tags=["Profiles", "Follow"])
@@ -1909,55 +2295,59 @@ def get_following_activity(
     
     now = datetime.now(timezone.utc)
     
-    # Get activity from followed users
+    # Get activity from followed users (only approved follows)
     # This includes: bookmarks, interested events, attending events
-    activity = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT DISTINCT
-                p.id AS user_id,
-                p.username,
-                p.first_name,
-                p.last_name,
-                p.avatar_url,
-                e.id AS event_id,
-                e.title,
-                e.start_at,
-                e.end_at,
-                e.url,
-                c.name AS category,
-                e.venue_name,
-                e.city,
-                e.state,
-                e.provider,
-                e.organizer_name,
-                e.group_type,
-                e.noise_level,
-                CASE
-                    WHEN b.id IS NOT NULL THEN 'bookmarked'
-                    WHEN a.status = 'interested' THEN 'interested'
-                    WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
-                    WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
-                    ELSE 'unknown'
-                END AS activity_type,
-                COALESCE(b.created_at, a.created_at) AS activity_at
-            FROM follows f
-            JOIN profiles p ON p.id = f.following_id
-            LEFT JOIN bookmarks b ON b.profile_id = p.id
-            LEFT JOIN attendance a ON a.profile_id = p.id
-            LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE f.follower_id = :pid
-              AND e.id IS NOT NULL
-            ORDER BY activity_at DESC, e.start_at ASC
-            LIMIT :limit
-        """),
-        {"pid": effective_profile_id, "now": now, "limit": limit},
-    ).mappings().all()
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT DISTINCT
+                    p.id AS user_id,
+                    p.username,
+                    p.first_name,
+                    p.last_name,
+                    p.avatar_url,
+                    e.id AS event_id,
+                    e.title,
+                    e.start_at,
+                    e.end_at,
+                    e.url,
+                    c.name AS category,
+                    e.venue_name,
+                    e.city,
+                    e.state,
+                    e.provider,
+                    e.organizer_name,
+                    e.group_type,
+                    e.noise_level,
+                    CASE
+                        WHEN b.id IS NOT NULL THEN 'bookmarked'
+                        WHEN a.status = 'interested' THEN 'interested'
+                        WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
+                        WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
+                        ELSE 'unknown'
+                    END AS activity_type,
+                    COALESCE(b.created_at, a.created_at) AS activity_at
+                FROM follows f
+                JOIN profiles p ON p.id = f.following_id
+                LEFT JOIN bookmarks b ON b.profile_id = p.id
+                LEFT JOIN attendance a ON a.profile_id = p.id
+                LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE f.follower_id = :pid
+                  AND f.status = 'approved'
+                  AND e.id IS NOT NULL
+                ORDER BY activity_at DESC, e.start_at ASC
+                LIMIT :limit
+            """),
+            {"pid": effective_profile_id, "now": now, "limit": limit},
+        )
+        all_rows = result.fetchall()
+        activity = [dict(row._mapping) for row in all_rows]
     
     return {
         "profile_id": str(effective_profile_id),
-        "activities": [dict(r) for r in activity],
+        "activities": activity,
         "total": len(activity),
     }
 
@@ -1977,33 +2367,38 @@ def get_following(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    # Verify profile exists
-    profile_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-        {"pid": effective_profile_id},
-    ).fetchone()
-    if not profile_check:
-        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
-    
-    # Get following list
-    rows = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT p.id, p.username, p.first_name, p.last_name, p.avatar_url, p.bio
-            FROM follows f
-            JOIN profiles p ON p.id = f.following_id
-            WHERE f.follower_id = :pid
-            ORDER BY f.created_at DESC
-            LIMIT :limit OFFSET :offset
-        """),
-        {"pid": effective_profile_id, "limit": limit, "offset": offset},
-    ).mappings().all()
-    
-    # Get total count
-    total_count = run_sql(
-        text("set search_path=app,public; SELECT COUNT(*) FROM follows WHERE follower_id = :pid"),
-        {"pid": effective_profile_id},
-    ).scalar_one()
+    # Verify profile exists and get following list - all within same connection
+    with engine.begin() as conn:
+        # Verify profile exists
+        profile_check = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": effective_profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT p.id, p.username, p.first_name, p.last_name, p.avatar_url, p.bio
+                FROM follows f
+                JOIN profiles p ON p.id = f.following_id
+                WHERE f.follower_id = :pid AND f.status = 'approved'
+                ORDER BY f.created_at DESC
+                LIMIT :limit OFFSET :offset
+            """),
+            {"pid": effective_profile_id, "limit": limit, "offset": offset},
+        )
+        # Fetch all rows first, then convert to dictionaries while connection is still open
+        # This ensures all data is fetched before the connection closes
+        all_rows = result.fetchall()
+        rows = [dict(row._mapping) for row in all_rows]
+        
+        # Get total count
+        count_result = conn.execute(
+            text("set search_path=app,public; SELECT COUNT(*) FROM follows WHERE follower_id = :pid AND status = 'approved'"),
+            {"pid": effective_profile_id},
+        )
+        total_count = count_result.scalar_one()
     
     items = [
         ProfileSummary(
@@ -2035,33 +2430,38 @@ def get_followers(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    # Verify profile exists
-    profile_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-        {"pid": effective_profile_id},
-    ).fetchone()
-    if not profile_check:
-        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
-    
-    # Get followers list
-    rows = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT p.id, p.username, p.first_name, p.last_name, p.avatar_url, p.bio
-            FROM follows f
-            JOIN profiles p ON p.id = f.follower_id
-            WHERE f.following_id = :pid
-            ORDER BY f.created_at DESC
-            LIMIT :limit OFFSET :offset
-        """),
-        {"pid": effective_profile_id, "limit": limit, "offset": offset},
-    ).mappings().all()
-    
-    # Get total count
-    total_count = run_sql(
-        text("set search_path=app,public; SELECT COUNT(*) FROM follows WHERE following_id = :pid"),
-        {"pid": effective_profile_id},
-    ).scalar_one()
+    # Verify profile exists and get followers list - all within same connection
+    with engine.begin() as conn:
+        # Verify profile exists
+        profile_check = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": effective_profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT p.id, p.username, p.first_name, p.last_name, p.avatar_url, p.bio
+                FROM follows f
+                JOIN profiles p ON p.id = f.follower_id
+                WHERE f.following_id = :pid AND f.status = 'approved'
+                ORDER BY f.created_at DESC
+                LIMIT :limit OFFSET :offset
+            """),
+            {"pid": effective_profile_id, "limit": limit, "offset": offset},
+        )
+        # Fetch all rows first, then convert to dictionaries while connection is still open
+        # This ensures all data is fetched before the connection closes
+        all_rows = result.fetchall()
+        rows = [dict(row._mapping) for row in all_rows]
+        
+        # Get total count
+        count_result = conn.execute(
+            text("set search_path=app,public; SELECT COUNT(*) FROM follows WHERE following_id = :pid AND status = 'approved'"),
+            {"pid": effective_profile_id},
+        )
+        total_count = count_result.scalar_one()
     
     items = [
         ProfileSummary(
@@ -2092,22 +2492,31 @@ def get_follow_status(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    # Check if following
-    is_following = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid"),
-        {"fid": effective_profile_id, "tid": target_profile_id},
-    ).fetchone()
-    
-    # Check if being followed (mutual)
-    is_followed_by = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :tid AND following_id = :fid"),
-        {"fid": effective_profile_id, "tid": target_profile_id},
-    ).fetchone()
+    # Check all status in one connection to avoid cursor issues
+    with engine.begin() as conn:
+        # Check if following (approved only)
+        is_following = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :fid AND following_id = :tid AND status = 'approved'"),
+            {"fid": effective_profile_id, "tid": target_profile_id},
+        ).fetchone()
+        
+        # Check if being followed (approved only)
+        is_followed_by = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM follows WHERE follower_id = :tid AND following_id = :fid AND status = 'approved'"),
+            {"fid": effective_profile_id, "tid": target_profile_id},
+        ).fetchone()
+        
+        # Check if there's a pending request
+        pending_request = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM follow_requests WHERE requester_id = :fid AND target_id = :tid AND status = 'pending'"),
+            {"fid": effective_profile_id, "tid": target_profile_id},
+        ).fetchone()
     
     return {
         "is_following": bool(is_following),
         "is_followed_by": bool(is_followed_by),
         "is_mutual": bool(is_following and is_followed_by),
+        "has_pending_request": bool(pending_request),
     }
 
 
@@ -2127,15 +2536,16 @@ def get_user_activity(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    # Verify profile exists
-    profile_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-        {"pid": effective_profile_id},
-    ).fetchone()
-    if not profile_check:
-        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
-    
     now = datetime.now(timezone.utc)
+    
+    # Verify profile exists (within a quick check)
+    with engine.begin() as conn:
+        profile_check = conn.execute(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+            {"pid": effective_profile_id},
+        ).fetchone()
+        if not profile_check:
+            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
     
     # Get bookmarked events
     bookmarked_events = run_sql(
@@ -2241,55 +2651,59 @@ def get_following_activity(
     
     now = datetime.now(timezone.utc)
     
-    # Get activity from followed users
+    # Get activity from followed users (only approved follows)
     # This includes: bookmarks, interested events, attending events
-    activity = run_sql(
-        text("""
-            set search_path=app,public;
-            SELECT DISTINCT
-                p.id AS user_id,
-                p.username,
-                p.first_name,
-                p.last_name,
-                p.avatar_url,
-                e.id AS event_id,
-                e.title,
-                e.start_at,
-                e.end_at,
-                e.url,
-                c.name AS category,
-                e.venue_name,
-                e.city,
-                e.state,
-                e.provider,
-                e.organizer_name,
-                e.group_type,
-                e.noise_level,
-                CASE
-                    WHEN b.id IS NOT NULL THEN 'bookmarked'
-                    WHEN a.status = 'interested' THEN 'interested'
-                    WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
-                    WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
-                    ELSE 'unknown'
-                END AS activity_type,
-                COALESCE(b.created_at, a.created_at) AS activity_at
-            FROM follows f
-            JOIN profiles p ON p.id = f.following_id
-            LEFT JOIN bookmarks b ON b.profile_id = p.id
-            LEFT JOIN attendance a ON a.profile_id = p.id
-            LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
-            LEFT JOIN categories c ON c.id = e.category_id
-            WHERE f.follower_id = :pid
-              AND e.id IS NOT NULL
-            ORDER BY activity_at DESC, e.start_at ASC
-            LIMIT :limit
-        """),
-        {"pid": effective_profile_id, "now": now, "limit": limit},
-    ).mappings().all()
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT DISTINCT
+                    p.id AS user_id,
+                    p.username,
+                    p.first_name,
+                    p.last_name,
+                    p.avatar_url,
+                    e.id AS event_id,
+                    e.title,
+                    e.start_at,
+                    e.end_at,
+                    e.url,
+                    c.name AS category,
+                    e.venue_name,
+                    e.city,
+                    e.state,
+                    e.provider,
+                    e.organizer_name,
+                    e.group_type,
+                    e.noise_level,
+                    CASE
+                        WHEN b.id IS NOT NULL THEN 'bookmarked'
+                        WHEN a.status = 'interested' THEN 'interested'
+                        WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
+                        WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
+                        ELSE 'unknown'
+                    END AS activity_type,
+                    COALESCE(b.created_at, a.created_at) AS activity_at
+                FROM follows f
+                JOIN profiles p ON p.id = f.following_id
+                LEFT JOIN bookmarks b ON b.profile_id = p.id
+                LEFT JOIN attendance a ON a.profile_id = p.id
+                LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE f.follower_id = :pid
+                  AND f.status = 'approved'
+                  AND e.id IS NOT NULL
+                ORDER BY activity_at DESC, e.start_at ASC
+                LIMIT :limit
+            """),
+            {"pid": effective_profile_id, "now": now, "limit": limit},
+        )
+        all_rows = result.fetchall()
+        activity = [dict(row._mapping) for row in all_rows]
     
     return {
         "profile_id": str(effective_profile_id),
-        "activities": [dict(r) for r in activity],
+        "activities": activity,
         "total": len(activity),
     }
 

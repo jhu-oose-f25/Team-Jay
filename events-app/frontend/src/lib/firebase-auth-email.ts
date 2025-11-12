@@ -6,8 +6,20 @@ import {
   User,
   validatePassword
 } from 'firebase/auth';
-import { auth } from './firebase';
+import { auth, isFirebaseEnabled } from './firebase';
 import { authenticateOAuth } from './api';
+
+/**
+ * Check if Firebase is enabled and throw if not
+ */
+function ensureFirebaseEnabled() {
+  if (!isFirebaseEnabled || !auth) {
+    throw new Error(
+      'Firebase is not configured. Please set NEXT_PUBLIC_FIREBASE_API_KEY, ' +
+      'NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, and NEXT_PUBLIC_FIREBASE_PROJECT_ID environment variables.'
+    );
+  }
+}
 
 /**
  * Create a new user account with email and password
@@ -18,9 +30,10 @@ export async function createUserAccount(
   password: string,
   username?: string
 ): Promise<{ user: User; profileId: string }> {
+  ensureFirebaseEnabled();
   try {
     // Create Firebase user account
-    const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+    const userCredential = await createUserWithEmailAndPassword(auth!, email, password);
     const user = userCredential.user;
 
     // Get Firebase ID token
@@ -47,9 +60,10 @@ export async function signInUser(
   email: string,
   password: string
 ): Promise<{ user: User; profileId: string }> {
+  ensureFirebaseEnabled();
   try {
     // Sign in with Firebase
-    const userCredential = await signInWithEmailAndPassword(auth, email, password);
+    const userCredential = await signInWithEmailAndPassword(auth!, email, password);
     const user = userCredential.user;
 
     // Get Firebase ID token
@@ -72,8 +86,9 @@ export async function signInUser(
  * Sign out the current user
  */
 export async function signOutUser(): Promise<void> {
+  ensureFirebaseEnabled();
   try {
-    await signOut(auth);
+    await signOut(auth!);
   } catch (error: any) {
     console.error('Error signing out:', error);
     throw error;
@@ -92,8 +107,9 @@ export async function validateUserPassword(password: string): Promise<{
   minLength?: number;
   maxLength?: number;
 }> {
+  ensureFirebaseEnabled();
   try {
-    const status = await validatePassword(auth, password);
+    const status = await validatePassword(auth!, password);
     return status;
   } catch (error: any) {
     console.error('Error validating password:', error);
@@ -105,6 +121,9 @@ export async function validateUserPassword(password: string): Promise<{
  * Get the current authenticated user
  */
 export function getCurrentUser(): User | null {
+  if (!isFirebaseEnabled || !auth) {
+    return null;
+  }
   return auth.currentUser;
 }
 
