@@ -247,16 +247,25 @@ export default function UserProfilePage() {
         </div>
       ) : (
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="w-full">
-          <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="collections">
+          <TabsList className="grid w-full grid-cols-3 bg-black rounded-lg p-1">
+            <TabsTrigger 
+              value="collections"
+              className="text-white data-[state=active]:bg-white data-[state=active]:text-black"
+            >
               <Bookmark className="h-4 w-4 mr-2" />
               Collections{activity?.bookmarked && activity.bookmarked.length > 0 ? ` (${activity.bookmarked.length})` : ''}
             </TabsTrigger>
-            <TabsTrigger value="future">
+            <TabsTrigger 
+              value="future"
+              className="text-white data-[state=active]:bg-white data-[state=active]:text-black"
+            >
               <Calendar className="h-4 w-4 mr-2" />
               Future Events{activity?.attending && activity.attending.length > 0 ? ` (${activity.attending.length})` : ''}
             </TabsTrigger>
-            <TabsTrigger value="past">
+            <TabsTrigger 
+              value="past"
+              className="text-white data-[state=active]:bg-white data-[state=active]:text-black"
+            >
               <Calendar className="h-4 w-4 mr-2" />
               Past Events{activity?.attended && activity.attended.length > 0 ? ` (${activity.attended.length})` : ''}
             </TabsTrigger>
