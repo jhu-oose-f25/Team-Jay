@@ -1,10 +1,11 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
-import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest, InterestPreference } from '@/lib/api';
+import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest, InterestPreference, getProfile, ProfileDetails } from '@/lib/api';
 
 interface ProfileContextType {
   profileId: string | null;
+  profile: ProfileDetails | null;
   interests: Interest[];
   userInterests: UserInterest[];
   isLoading: boolean;
@@ -12,12 +13,14 @@ interface ProfileContextType {
   updateInterests: (preferences: InterestPreference[]) => Promise<void>;
   refreshInterests: () => Promise<void>;
   initializeProfile: () => Promise<void>;
+  clearProfile: () => void;
 }
 
 const ProfileContext = createContext<ProfileContextType | undefined>(undefined);
 
 export function ProfileProvider({ children }: { children: ReactNode }) {
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [profile, setProfile] = useState<ProfileDetails | null>(null);
   const [interests, setInterests] = useState<Interest[]>([]);
   const [userInterests, setUserInterests] = useState<UserInterest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -56,18 +59,21 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       
       if (storedProfileId) {
         setProfileId(storedProfileId);
-        // Load interests and user preferences
+        // Load profile details, interests and user preferences
+        try {
+          const profileData = await getProfile(storedProfileId);
+          setProfile(profileData);
+        } catch (err) {
+          console.error('Failed to load profile details:', err);
+          // Continue without profile details
+        }
         await Promise.all([
           loadInterests(),
           loadUserInterests(storedProfileId)
         ]);
       } else {
-        // Create new profile
-        const profile = await createProfile();
-        setProfileId(profile.id);
-        localStorage.setItem('profile_id', profile.id);
-        
-        // Load interests
+        // Don't auto-create profile - user must sign up/login
+        // Just load interests for the app
         await loadInterests();
       }
     } catch (err) {
@@ -124,10 +130,19 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const clearProfile = useCallback(() => {
+    setProfileId(null);
+    setProfile(null);
+    setUserInterests([]);
+    setError(null);
+    localStorage.removeItem('profile_id');
+  }, []);
+
   return (
     <ProfileContext.Provider
       value={{
         profileId,
+        profile,
         interests,
         userInterests,
         isLoading,
@@ -135,6 +150,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
         updateInterests,
         refreshInterests,
         initializeProfile,
+        clearProfile,
       }}
     >
       {children}
