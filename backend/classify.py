@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 LLM_ENABLED   = os.getenv("EVENT_LLM_ENABLED", "true").lower() == "true"
 LLM_PROVIDER  = os.getenv("LLM_PROVIDER", "ollama").lower()        # "ollama" | "openai"
 LLM_MODEL     = os.getenv("EVENT_LLM_MODEL", "llama3.1:latest")    # ollama tag by default
-LLM_TIMEOUT_S = float(os.getenv("EVENT_LLM_TIMEOUT_S", "6"))       # tight at ingest
+LLM_TIMEOUT_S = float(os.getenv("EVENT_LLM_TIMEOUT_S", "10"))       # tight at ingest
 LLM_RETRIES   = int(os.getenv("EVENT_LLM_RETRIES", "2"))
 OLLAMA_HOST   = os.getenv("OLLAMA_HOST", "http://localhost:11434") # change if remote
 

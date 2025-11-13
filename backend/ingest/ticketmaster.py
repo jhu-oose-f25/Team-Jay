@@ -10,6 +10,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timedelta
 import logging
 from .base import BaseIngestJob, IngestJobParams
+from backend.classify import classify_event_category, classify_event_noise_level
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class TicketmasterIngestJob(BaseIngestJob):
             'apikey': self.api_key,
             'city': 'Baltimore',
             'stateCode': 'MD',
-            'size': min(self.params.limit or 200, 200),  # Ticketmaster max is 200
+            'size': min(self.params.limit or 50, 50),  # Ticketmaster max is 200
             'sort': 'date,asc',
             'classificationName': 'music,arts,theatre,sports',  # Focus on relevant categories
         }
@@ -94,6 +95,7 @@ class TicketmasterIngestJob(BaseIngestJob):
             # Extract categories
             classifications = raw_event.get('classifications', [])
             category = self._extract_category(classifications)
+            subcategory = self._extract_subcategory(classifications)
             
             # Extract pricing
             price_ranges = raw_event.get('priceRanges', [])
@@ -105,6 +107,34 @@ class TicketmasterIngestJob(BaseIngestJob):
             
             # Calculate distance (simplified - would need actual calculation)
             distance_mi = self._calculate_distance(latitude, longitude)
+
+            tags = self._extract_tags(raw_event)
+
+            # Run LLM/heuristic classifiers for category refinement
+            try:
+                classified_category, _, _ = classify_event_category({
+                    'title': title,
+                    'description': description,
+                })
+                if classified_category:
+                    category = classified_category
+                    tags.append(classified_category.lower())
+                    raw_event.setdefault('_llm', {})['category'] = classified_category
+            except Exception as e:
+                logger.debug(f"Ticketmaster category classification failed: {e}")
+
+            noise_level = None
+            try:
+                noise_level, _, _ = classify_event_noise_level({
+                    'title': title,
+                    'description': description,
+                    'category': category,
+                })
+                if noise_level:
+                    tags.append(f"noise:{noise_level}")
+                    raw_event.setdefault('_llm', {})['noise_level'] = noise_level
+            except Exception as e:
+                logger.debug(f"Ticketmaster noise classification failed: {e}")
             
             normalized = {
                 'source': 'ticketmaster',
@@ -123,14 +153,14 @@ class TicketmasterIngestJob(BaseIngestJob):
                 'longitude': longitude,
                 'distance_mi': distance_mi,
                 'category': category,
-                'subcategory': self._extract_subcategory(classifications),
+                'subcategory': subcategory,
                 'price_min': price_min,
                 'price_max': price_max,
                 'currency': 'USD',
                 'organizer_name': 'Ticketmaster',
                 'organizer_url': 'https://www.ticketmaster.com',
                 'image_url': image_url,
-                'tags': self._extract_tags(raw_event),
+                'tags': list(set(tags)),
                 'raw_data': raw_event,
             }
             
