@@ -19,17 +19,35 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Bookmark,
   Info,
   MapPin,
   Clock,
   Navigation,
   Loader2,
+  Calendar,
+  CalendarCheck,
+  CalendarPlus,
+  DownloadCloud,
 } from "lucide-react";
 import { EventItem } from "@/types/event";
 import { FeedbackWidget } from "./feedback-widget";
 import { useProfile } from "@/contexts/profile-context";
-import { addBookmark, removeBookmark, checkBookmarkStatus } from "@/lib/api";
+import {
+  addBookmark,
+  removeBookmark,
+  checkBookmarkStatus,
+  setAttendance,
+  removeAttendance,
+  getUserActivity,
+} from "@/lib/api";
+import { downloadICSFile, getGoogleCalendarUrl } from "@/lib/calendar";
 import dynamic from "next/dynamic";
 
 // Dynamically import EventsMap to avoid SSR issues
@@ -92,6 +110,8 @@ export function EventCard({
     initialBookmarkStatus ?? false
   );
   const [isBookmarkLoading, setIsBookmarkLoading] = useState(false);
+  const [attendanceStatus, setAttendanceStatus] = useState<'interested' | 'attending' | 'attended' | null>(null);
+  const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
 
@@ -126,6 +146,30 @@ export function EventCard({
     }
   }, [profileId, event.id, initialBookmarkStatus]);
 
+  // Load attendance status on mount
+  useEffect(() => {
+    if (profileId && event.id) {
+      const loadAttendanceStatus = async () => {
+        try {
+          const activity = await getUserActivity(profileId);
+          
+          // Check if event is in any of the attendance lists
+          const isInterested = activity.interested.some((e: any) => e.id === event.id);
+          const isAttending = activity.attending.some((e: any) => e.id === event.id);
+          const hasAttended = activity.attended.some((e: any) => e.id === event.id);
+          
+          if (hasAttended) setAttendanceStatus('attended');
+          else if (isAttending) setAttendanceStatus('attending');
+          else if (isInterested) setAttendanceStatus('interested');
+          else setAttendanceStatus(null);
+        } catch (error) {
+          console.error('Failed to load attendance status:', error);
+        }
+      };
+      loadAttendanceStatus();
+    }
+  }, [profileId, event.id]);
+
   const handleBookmarkToggle = async () => {
     if (!profileId) {
       // If not logged in, could redirect to login or show a message
@@ -154,6 +198,38 @@ export function EventCard({
       // Optionally show an error message to the user
     } finally {
       setIsBookmarkLoading(false);
+    }
+  };
+
+  const handleRSVP = async (status: 'interested' | 'attending' | 'attended') => {
+    if (!profileId) return;
+    
+    setIsAttendanceLoading(true);
+    try {
+      // If clicking the same status, remove it (toggle off)
+      if (attendanceStatus === status) {
+        await removeAttendance(profileId, event.id);
+        setAttendanceStatus(null);
+      } else {
+        await setAttendance(profileId, event.id, status);
+        setAttendanceStatus(status);
+        
+        // If RSVP'ing as attending, also bookmark the event (add to My Collections)
+        if (status === 'attending' && !isBookmarked) {
+          try {
+            await addBookmark(profileId, event.id);
+            setIsBookmarked(true);
+            onBookmarkChange?.(event.id, true);
+          } catch (bookmarkError) {
+            console.error('Failed to auto-bookmark event:', bookmarkError);
+            // Don't fail the whole RSVP if bookmark fails
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Failed to update RSVP:', error);
+    } finally {
+      setIsAttendanceLoading(false);
     }
   };
 
@@ -494,58 +570,187 @@ export function EventCard({
 
           {/* Actions Row */}
           <div className="flex items-center justify-between">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground hover:text-[var(--brand)] p-1 h-auto"
-                  aria-label="Why this event?"
-                >
-                  <Info className="w-4 h-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p className="text-sm">
-                  {event.reasonBlurb || "New & nearby this week"}
-                </p>
-              </TooltipContent>
-            </Tooltip>
+            <div className="flex items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground hover:text-[var(--brand)] p-1 h-auto"
+                    aria-label="Why this event?"
+                  >
+                    <Info className="w-4 h-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <p className="text-sm">
+                    {event.reasonBlurb || "New & nearby this week"}
+                  </p>
+                </TooltipContent>
+              </Tooltip>
+            </div>
 
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground hover:text-[var(--brand)] p-1 h-auto focus-ring"
-                  onClick={handleBookmarkToggle}
-                  disabled={isBookmarkLoading || !profileId}
-                  aria-pressed={isBookmarked}
-                  aria-label={
-                    isBookmarked ? "Remove from bookmarks" : "Add to bookmarks"
-                  }
-                >
-                  {isBookmarkLoading ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Bookmark
-                      className={`w-4 h-4 ${
-                        isBookmarked
-                          ? "fill-[var(--brand)] text-[var(--brand)]"
-                          : ""
-                      }`}
-                    />
-                  )}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {!profileId
-                  ? "Log in to bookmark events"
-                  : isBookmarked
-                  ? "Remove from My Collections"
-                  : "Add to My Collections"}
-              </TooltipContent>
-            </Tooltip>
+            <div className="flex items-center gap-1">
+              {/* Interested Button */}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={`p-1 h-auto focus-ring ${
+                      attendanceStatus === "interested"
+                        ? "text-yellow-600"
+                        : "text-muted-foreground hover:text-yellow-600"
+                    }`}
+                    onClick={() => handleRSVP("interested")}
+                    disabled={isAttendanceLoading || !profileId}
+                    aria-label="Mark as interested"
+                  >
+                    {isAttendanceLoading && attendanceStatus === "interested" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Calendar
+                        className={`w-4 h-4 ${
+                          attendanceStatus === "interested" ? "fill-yellow-600" : ""
+                        }`}
+                      />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {!profileId
+                    ? "Log in to RSVP"
+                    : attendanceStatus === "interested"
+                    ? "Remove from interested"
+                    : "Mark as interested"}
+                </TooltipContent>
+              </Tooltip>
+
+              {/* Attending Button */}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={`p-1 h-auto focus-ring ${
+                      attendanceStatus === "attending"
+                        ? "text-green-600"
+                        : "text-muted-foreground hover:text-green-600"
+                    }`}
+                    onClick={() => handleRSVP("attending")}
+                    disabled={isAttendanceLoading || !profileId}
+                    aria-label="RSVP attending"
+                  >
+                    {isAttendanceLoading && attendanceStatus === "attending" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CalendarCheck
+                        className={`w-4 h-4 ${
+                          attendanceStatus === "attending" ? "fill-green-600" : ""
+                        }`}
+                      />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {!profileId
+                    ? "Log in to RSVP"
+                    : attendanceStatus === "attending"
+                    ? "Cancel RSVP"
+                    : "RSVP to this event"}
+                </TooltipContent>
+              </Tooltip>
+
+              {/* Add to Calendar Dropdown */}
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="p-1 h-auto text-muted-foreground hover:text-[var(--brand)] focus-ring"
+                        aria-label="Add to calendar"
+                      >
+                        <CalendarPlus className="w-4 h-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>Add to calendar</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const calEvent = {
+                        title: event.title,
+                        description: event.description,
+                        location: event.venue?.address || event.venue?.name || "",
+                        startTime: new Date(event.startAt),
+                        endTime: event.endAt ? new Date(event.endAt) : undefined,
+                      };
+                      window.open(getGoogleCalendarUrl(calEvent), "_blank");
+                    }}
+                  >
+                    <Calendar className="w-4 h-4 mr-2" />
+                    Google Calendar
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const calEvent = {
+                        title: event.title,
+                        description: event.description,
+                        location: event.venue?.address || event.venue?.name || "",
+                        startTime: new Date(event.startAt),
+                        endTime: event.endAt ? new Date(event.endAt) : undefined,
+                      };
+                      downloadICSFile(
+                        calEvent,
+                        `${event.title.replace(/[^a-z0-9]/gi, "_")}.ics`
+                      );
+                    }}
+                  >
+                    <DownloadCloud className="w-4 h-4 mr-2" />
+                    Download .ics
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              {/* Bookmark Button */}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground hover:text-[var(--brand)] p-1 h-auto focus-ring"
+                    onClick={handleBookmarkToggle}
+                    disabled={isBookmarkLoading || !profileId}
+                    aria-pressed={isBookmarked}
+                    aria-label={
+                      isBookmarked ? "Remove from bookmarks" : "Add to bookmarks"
+                    }
+                  >
+                    {isBookmarkLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Bookmark
+                        className={`w-4 h-4 ${
+                          isBookmarked
+                            ? "fill-[var(--brand)] text-[var(--brand)]"
+                            : ""
+                        }`}
+                      />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {!profileId
+                    ? "Log in to bookmark events"
+                    : isBookmarked
+                    ? "Remove from My Collections"
+                    : "Add to My Collections"}
+                </TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         </CardContent>
       </article>
