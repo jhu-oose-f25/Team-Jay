@@ -2738,22 +2738,7 @@ def add_bookmark(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    # Verify profile and event exist
-    profile_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-        {"pid": effective_profile_id},
-    ).fetchone()
-    if not profile_check:
-        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
-    
-    event_check = run_sql(
-        text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
-        {"eid": event_id},
-    ).fetchone()
-    if not event_check:
-        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
-    
-    # Add bookmark (upsert)
+    # Add bookmark (upsert) - database constraints will handle invalid IDs
     try:
         run_sql(
             text("""
@@ -2863,6 +2848,36 @@ def set_attendance(
         return {"message": f"Attendance set to '{status}'", "profile_id": str(effective_profile_id), "event_id": str(event_id), "status": status}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to set attendance: {str(e)}")
+
+
+@app.delete("/profiles/{profile_id}/attendance/{event_id}", status_code=200, tags=["Profiles", "Attendance"])
+def remove_attendance(
+    profile_id: UUID,
+    event_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Remove attendance/RSVP for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    try:
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                DELETE FROM attendance 
+                WHERE profile_id = :pid AND event_id = :eid
+            """),
+            {"pid": effective_profile_id, "eid": event_id},
+        )
+        
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Attendance record not found")
+        
+        return {"message": "Attendance removed successfully", "profile_id": str(effective_profile_id), "event_id": str(event_id)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to remove attendance: {str(e)}")
 
 
 class FeedbackCreate(BaseModel):
