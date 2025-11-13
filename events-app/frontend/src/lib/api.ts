@@ -907,6 +907,53 @@ export async function setAttendance(
   }
 }
 
+export async function removeAttendance(
+  profileId: string,
+  eventId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/attendance/${eventId}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to remove attendance: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error removing attendance:", error);
+    throw error;
+  }
+}
+
+export async function getAttendanceStatus(
+  profileId: string,
+  eventId: string
+): Promise<'interested' | 'attending' | 'attended' | null> {
+  try {
+    if (!profileId || !eventId) return null;
+
+    const activity = await getUserActivity(profileId);
+    
+    // Check which list the event is in
+    if (activity.attended.some((e: any) => e.id === eventId)) return 'attended';
+    if (activity.attending.some((e: any) => e.id === eventId)) return 'attending';
+    if (activity.interested.some((e: any) => e.id === eventId)) return 'interested';
+    
+    return null;
+  } catch (error) {
+    console.error('Error getting attendance status:', error);
+    return null;
+  }
+}
+
 export async function checkBookmarkStatus(
   profileId: string,
   eventId: string
