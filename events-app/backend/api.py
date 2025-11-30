@@ -1814,11 +1814,11 @@ def update_profile_interests(
     effective_profile_id = header_profile_id if header_profile_id else profile_id
 
     # Ensure profile exists
-    profile_check = run_sql(
+    profile_rows = run_sql(
         text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
         {"pid": effective_profile_id},
-    ).fetchone()
-    if not profile_check:
+    ).all()  # Fetch immediately to avoid cursor closure issues
+    if not profile_rows:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
 
     # Resolve incoming interests to IDs
@@ -1830,22 +1830,22 @@ def update_profile_interests(
         # Prefer explicit ID when provided
         if item.id:
             identifier = str(item.id)
-            row = run_sql(
+            rows = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
                 {"id": item.id},
-            ).fetchone()
-            if row:
-                resolved_id = row[0]
+            ).all()  # Fetch all results immediately to avoid cursor closure issues
+            if rows:
+                resolved_id = rows[0][0]
 
         slug_value = (item.slug or "").strip() if item.slug is not None else None
         if resolved_id is None and slug_value:
             identifier = slug_value
-            row = run_sql(
+            rows = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
                 {"slug": slug_value},
-            ).fetchone()
-            if row:
-                resolved_id = row[0]
+            ).all()  # Fetch all results immediately to avoid cursor closure issues
+            if rows:
+                resolved_id = rows[0][0]
 
         if resolved_id is None:
             if identifier is None:

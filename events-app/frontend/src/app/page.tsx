@@ -24,6 +24,7 @@ export default function Home() {
     null
   );
   const [showInterestsPicker, setShowInterestsPicker] = useState(false);
+  const [hasCheckedInitialInterests, setHasCheckedInitialInterests] = useState(false);
   const { search } = useSearch();
   const { profileId, userInterests, isLoading: profileLoading } = useProfile();
 
@@ -279,12 +280,20 @@ export default function Home() {
     }
   }, [userInterests, profileLoading, profileId, loadEvents]);
 
-  // Show interests picker if user has no interests set
+  // Show interests picker if user has no interests set (only once on initial load)
   useEffect(() => {
-    if (!profileLoading && profileId && userInterests.length === 0) {
-      setShowInterestsPicker(true);
+    if (!profileLoading && profileId && !hasCheckedInitialInterests) {
+      setHasCheckedInitialInterests(true);
+      
+      // Check if user has dismissed the modal before
+      const hasSeenInterestsPicker = localStorage.getItem(`interests_picker_seen_${profileId}`);
+      
+      // Only show if they have no interests AND haven't seen the picker before
+      if (userInterests.length === 0 && !hasSeenInterestsPicker) {
+        setShowInterestsPicker(true);
+      }
     }
-  }, [profileLoading, profileId, userInterests.length]);
+  }, [profileLoading, profileId, userInterests.length, hasCheckedInitialInterests]);
 
   if (error) {
     return (
@@ -305,16 +314,31 @@ export default function Home() {
                 <h2 className="text-2xl font-bold">Set Your Interests</h2>
                 <Button
                   variant="ghost"
-                  onClick={() => setShowInterestsPicker(false)}
+                  onClick={() => {
+                    setShowInterestsPicker(false);
+                    if (profileId) {
+                      localStorage.setItem(`interests_picker_seen_${profileId}`, 'true');
+                    }
+                  }}
                   className="text-gray-500 hover:text-gray-700"
                 >
                   ✕
                 </Button>
               </div>
-              <InterestsPicker />
+              <InterestsPicker 
+                onSaveSuccess={() => {
+                  // Optionally close modal after successful save
+                  // User can still click "Continue to Events" if they want to review
+                }}
+              />
               <div className="flex justify-end mt-6">
                 <Button
-                  onClick={() => setShowInterestsPicker(false)}
+                  onClick={() => {
+                    setShowInterestsPicker(false);
+                    if (profileId) {
+                      localStorage.setItem(`interests_picker_seen_${profileId}`, 'true');
+                    }
+                  }}
                   className="px-6"
                 >
                   Continue to Events
