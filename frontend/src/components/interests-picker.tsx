@@ -17,8 +17,12 @@ interface InterestPreference {
   selected: boolean;
 }
 
-export function InterestsPicker() {
-  const { interests, userInterests, isLoading, error, updateInterests } = useProfile();
+interface InterestsPickerProps {
+  onSaveSuccess?: () => void;
+}
+
+export function InterestsPicker({ onSaveSuccess }: InterestsPickerProps = {}) {
+  const { interests, userInterests, isLoading, error, updateInterests, profileId } = useProfile();
   const [preferences, setPreferences] = useState<InterestPreference[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -87,6 +91,16 @@ export function InterestsPicker() {
 
       await updateInterests(allPreferences);
       setHasChanges(false);
+      
+      // Mark that user has set interests and seen the picker
+      if (profileId) {
+        localStorage.setItem(`interests_picker_seen_${profileId}`, 'true');
+      }
+      
+      // Call success callback if provided
+      if (onSaveSuccess) {
+        onSaveSuccess();
+      }
     } catch {
       setSaveError('Failed to save preferences. Please try again.');
     } finally {
