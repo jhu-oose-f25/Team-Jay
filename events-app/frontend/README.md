@@ -9,7 +9,7 @@ A modern React/Next.js frontend for the Baltimore Events discovery platform with
 - **Profile Management**: Automatic profile creation and localStorage persistence
 - **Interest-Based Personalization**: Multi-select interest picker with weight sliders
 - **Personalized Feed**: AI-powered event recommendations with explanation chips
-- **Feedback System**: Thumbs up/down and star ratings with real-time learning
+- **Feedback System**: Star ratings (1-5) with real-time learning
 - **Modern UI**: Clean, responsive design with loading states and error handling
 - **Real-time Updates**: Feed refreshes after feedback submission
 
@@ -86,7 +86,7 @@ The frontend integrates with these backend endpoints:
    - Status indicator shows "Personalized"
 
 3. **Feedback System**:
-   - Rate events using thumbs up/down or stars
+   - Rate events using 1-5 stars
    - Feed refreshes after rating
    - Recommendations improve over time
 
@@ -162,7 +162,7 @@ src/
 - Dynamic feed updates
 
 **Feedback Widget (E5)**:
-- Multiple rating options (thumbs, stars)
+- Star rating (1-5 stars)
 - Real-time feedback submission
 - Feed refresh after rating
 
