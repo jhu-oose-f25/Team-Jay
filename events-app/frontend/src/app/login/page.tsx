@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,6 +13,8 @@ import { useProfile } from '@/contexts/profile-context';
 import { createUserAccount, signInUser } from '@/lib/firebase-auth-email';
 import { User as UserIcon } from 'lucide-react';
 import { PasswordRequirements } from '@/components/password-requirements';
+
+const HAS_LOGGED_IN_KEY = 'baltimore_buzz_has_logged_in';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -27,6 +29,13 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSignUp, setIsSignUp] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [hasLoggedInBefore, setHasLoggedInBefore] = useState(false);
+
+  // Check if user has logged in before
+  useEffect(() => {
+    const hasLoggedIn = localStorage.getItem(HAS_LOGGED_IN_KEY) === 'true';
+    setHasLoggedInBefore(hasLoggedIn);
+  }, []);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -136,6 +145,9 @@ export default function LoginPage() {
       // Store profile ID
       localStorage.setItem('profile_id', result.profileId);
 
+      // Mark that user has logged in before
+      localStorage.setItem(HAS_LOGGED_IN_KEY, 'true');
+
       // Reinitialize profile context
       await initializeProfile();
 
@@ -214,98 +226,115 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-purple-50 px-4 py-12">
-      <Card className="w-full max-w-md shadow-lg">
-        <CardHeader className="space-y-1 text-center">
-          <div className="flex justify-center mb-4">
-            <div className="text-4xl">🐝</div>
+    <div className="min-h-screen flex items-center justify-center relative px-4 py-12 overflow-hidden">
+      {/* Animated background gradient */}
+      <div className="absolute inset-0 bg-gradient-to-br from-amber-50 via-yellow-50 to-orange-50 animate-gradient"></div>
+      
+      {/* Decorative shapes */}
+      <div className="absolute top-20 left-10 w-72 h-72 bg-amber-200/30 rounded-full mix-blend-multiply filter blur-xl opacity-70 animate-blob"></div>
+      <div className="absolute top-40 right-10 w-72 h-72 bg-yellow-200/30 rounded-full mix-blend-multiply filter blur-xl opacity-70 animate-blob animation-delay-2000"></div>
+      <div className="absolute -bottom-8 left-1/2 w-72 h-72 bg-orange-200/30 rounded-full mix-blend-multiply filter blur-xl opacity-70 animate-blob animation-delay-4000"></div>
+      
+      <Card className="w-full max-w-md shadow-2xl border-0 backdrop-blur-xl bg-white/90 relative z-10 transform transition-all duration-300 hover:shadow-3xl">
+        <CardHeader className="space-y-1 text-center pb-6">
+          <div className="flex justify-center mb-6">
+            <div className="relative">
+              <div className="text-6xl animate-bounce-slow">🐝</div>
+              <div className="absolute inset-0 text-6xl opacity-20 blur-xl">🐝</div>
+            </div>
           </div>
-          <CardTitle className="text-2xl font-bold">
-            {isSignUp ? 'Create Your Account' : 'Welcome Back'}
+          <CardTitle className="text-3xl font-bold bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent">
+            {isSignUp 
+              ? 'Create Your Account' 
+              : hasLoggedInBefore 
+                ? 'Welcome Back' 
+                : 'Welcome to Baltimore Buzz'}
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-base mt-2">
             {isSignUp
               ? 'Join Baltimore Buzz to discover amazing events tailored to your interests'
-              : 'Sign in to your account to continue'}
+              : hasLoggedInBefore
+                ? 'Sign in to your account to continue'
+                : 'Discover amazing events happening in Baltimore. Sign in to get started.'}
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleEmailPasswordAuth} className="space-y-4">
+        <CardContent className="pt-0">
+          <form onSubmit={handleEmailPasswordAuth} className="space-y-5">
             {error && (
-              <Alert variant="destructive">
+              <Alert variant="destructive" className="border-red-200 bg-red-50 animate-in slide-in-from-top-2">
                 <AlertCircle className="h-4 w-4" />
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription className="font-medium">{error}</AlertDescription>
               </Alert>
             )}
 
             {isSignUp && (
               <div className="space-y-2">
-                <Label htmlFor="username">Username</Label>
-                <div className="relative">
-                  <UserIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                <Label htmlFor="username" className="text-sm font-semibold text-gray-700">Username</Label>
+                <div className="relative group">
+                  <UserIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 text-amber-500 h-5 w-5 transition-colors group-focus-within:text-amber-600" />
                   <Input
                     id="username"
                     type="text"
                     placeholder="johndoe"
                     value={formData.username}
                     onChange={(e) => handleChange('username', e.target.value)}
-                    className={`pl-10 ${errors.username ? 'border-red-500' : ''}`}
+                    className={`pl-11 h-11 border-2 transition-all focus:border-amber-500 focus:ring-2 focus:ring-amber-200 ${errors.username ? 'border-red-500 focus:border-red-500 focus:ring-red-200' : 'border-gray-200'}`}
                     disabled={isLoading}
                   />
                 </div>
                 {errors.username && (
-                  <p className="text-sm text-red-500">{errors.username}</p>
+                  <p className="text-sm text-red-600 font-medium animate-in slide-in-from-top-1">{errors.username}</p>
                 )}
               </div>
             )}
 
             <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <div className="relative">
-                <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+              <Label htmlFor="email" className="text-sm font-semibold text-gray-700">Email</Label>
+              <div className="relative group">
+                <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 text-amber-500 h-5 w-5 transition-colors group-focus-within:text-amber-600" />
                 <Input
                   id="email"
                   type="email"
                   placeholder="john@example.com"
                   value={formData.email}
                   onChange={(e) => handleChange('email', e.target.value)}
-                  className={`pl-10 ${errors.email ? 'border-red-500' : ''}`}
+                  className={`pl-11 h-11 border-2 transition-all focus:border-amber-500 focus:ring-2 focus:ring-amber-200 ${errors.email ? 'border-red-500 focus:border-red-500 focus:ring-red-200' : 'border-gray-200'}`}
                   disabled={isLoading}
                 />
               </div>
               {errors.email && (
-                <p className="text-sm text-red-500">{errors.email}</p>
+                <p className="text-sm text-red-600 font-medium animate-in slide-in-from-top-1">{errors.email}</p>
               )}
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <div className="relative">
-                <Lock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+              <Label htmlFor="password" className="text-sm font-semibold text-gray-700">Password</Label>
+              <div className="relative group">
+                <Lock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-amber-500 h-5 w-5 transition-colors group-focus-within:text-amber-600" />
                 <Input
                   id="password"
                   type={showPassword ? 'text' : 'password'}
                   placeholder="••••••••"
                   value={formData.password}
                   onChange={(e) => handleChange('password', e.target.value)}
-                  className={`pl-10 pr-10 ${errors.password ? 'border-red-500' : ''}`}
+                  className={`pl-11 pr-11 h-11 border-2 transition-all focus:border-amber-500 focus:ring-2 focus:ring-amber-200 ${errors.password ? 'border-red-500 focus:border-red-500 focus:ring-red-200' : 'border-gray-200'}`}
                   disabled={isLoading}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 transform -translate-y-1/2 text-muted-foreground hover:text-foreground focus:outline-none"
+                  className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-amber-600 focus:outline-none transition-colors"
                   tabIndex={-1}
                 >
                   {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
+                    <EyeOff className="h-5 w-5" />
                   ) : (
-                    <Eye className="h-4 w-4" />
+                    <Eye className="h-5 w-5" />
                   )}
                 </button>
               </div>
               {errors.password && (
-                <p className="text-sm text-red-500">{errors.password}</p>
+                <p className="text-sm text-red-600 font-medium animate-in slide-in-from-top-1">{errors.password}</p>
               )}
               {/* Show password requirements only when signing up */}
               {isSignUp && formData.password.length > 0 && (
@@ -315,12 +344,12 @@ export default function LoginPage() {
 
             <Button
               type="submit"
-              className="w-full"
+              className="w-full h-12 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-semibold text-base shadow-lg hover:shadow-xl transition-all duration-300 transform hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none"
               disabled={isLoading}
             >
               {isLoading ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                   {isSignUp ? 'Creating Account...' : 'Signing In...'}
                 </>
               ) : (
@@ -328,14 +357,14 @@ export default function LoginPage() {
               )}
             </Button>
 
-            <div className="text-center text-sm text-muted-foreground">
+            <div className="text-center text-sm text-gray-600 pt-2">
               {isSignUp ? (
                 <>
                   Already have an account?{' '}
                   <button
                     type="button"
                     onClick={() => setIsSignUp(false)}
-                    className="text-[var(--brand)] hover:underline"
+                    className="text-amber-600 hover:text-amber-700 font-semibold underline-offset-4 hover:underline transition-colors"
                   >
                     Sign in
                   </button>
@@ -346,7 +375,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setIsSignUp(true)}
-                    className="text-[var(--brand)] hover:underline"
+                    className="text-amber-600 hover:text-amber-700 font-semibold underline-offset-4 hover:underline transition-colors"
                   >
                     Create account
                   </button>

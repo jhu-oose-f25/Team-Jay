@@ -152,6 +152,6 @@ Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
 2. **Interest Selection** → Choose categories with weights (0.0-1.0)
 3. **Get Recommendations** → Classic (dot product) or Bandit (LinUCB) algorithm
 4. **Filter & Search** → By category, noise level, location, date, keywords
-5. **Rate Events** → Thumbs up/down or 1-5 stars
+5. **Rate Events** → 1-5 stars
 6. **Learning Updates** → Algorithm updates interests & bandit state
 7. **Better Recommendations** → Future events ranked based on feedback
