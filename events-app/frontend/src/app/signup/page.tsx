@@ -130,6 +130,9 @@ export default function SignupPage() {
       // User is automatically signed in after account creation
       // Store profile ID in localStorage
       localStorage.setItem('profile_id', profileId);
+      
+      // Mark that user has logged in before
+      localStorage.setItem('baltimore_buzz_has_logged_in', 'true');
 
       setSuccess(true);
       
@@ -194,40 +197,54 @@ export default function SignupPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-purple-50 px-4 py-12">
-        <Card className="w-full max-w-md shadow-lg">
-          <CardHeader className="space-y-1 text-center">
-            <div className="flex justify-center mb-4">
-              <div className="text-4xl">🐝</div>
+    <div className="min-h-screen flex items-center justify-center relative px-4 py-12 overflow-hidden">
+      {/* Animated background gradient */}
+      <div className="absolute inset-0 bg-gradient-to-br from-amber-50 via-yellow-50 to-orange-50 animate-gradient"></div>
+      
+      {/* Decorative shapes */}
+      <div className="absolute top-20 left-10 w-72 h-72 bg-amber-200/30 rounded-full mix-blend-multiply filter blur-xl opacity-70 animate-blob"></div>
+      <div className="absolute top-40 right-10 w-72 h-72 bg-yellow-200/30 rounded-full mix-blend-multiply filter blur-xl opacity-70 animate-blob animation-delay-2000"></div>
+      <div className="absolute -bottom-8 left-1/2 w-72 h-72 bg-orange-200/30 rounded-full mix-blend-multiply filter blur-xl opacity-70 animate-blob animation-delay-4000"></div>
+      
+        <Card className="w-full max-w-md shadow-2xl border-0 backdrop-blur-xl bg-white/90 relative z-10 transform transition-all duration-300 hover:shadow-3xl">
+          <CardHeader className="space-y-1 text-center pb-6">
+            <div className="flex justify-center mb-6">
+              <div className="relative">
+                <div className="text-6xl animate-bounce-slow">🐝</div>
+                <div className="absolute inset-0 text-6xl opacity-20 blur-xl">🐝</div>
+              </div>
             </div>
-            <CardTitle className="text-2xl font-bold">Create Your Account</CardTitle>
-            <CardDescription>
+            <CardTitle className="text-3xl font-bold bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent">Create Your Account</CardTitle>
+            <CardDescription className="text-base mt-2">
               Join Baltimore Buzz to discover amazing events tailored to your interests
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="pt-0">
             {success ? (
-              <div className="space-y-4 text-center py-8">
+              <div className="space-y-4 text-center py-8 animate-in fade-in slide-in-from-bottom-4">
                 <div className="flex justify-center">
-                  <CheckCircle2 className="h-16 w-16 text-green-500" />
+                  <div className="relative">
+                    <CheckCircle2 className="h-20 w-20 text-green-500 animate-in zoom-in duration-500" />
+                    <div className="absolute inset-0 h-20 w-20 text-green-500 opacity-20 blur-xl animate-pulse"></div>
+                  </div>
                 </div>
-                <h3 className="text-xl font-semibold text-green-700">Account Created Successfully!</h3>
-                <p className="text-muted-foreground">
+                <h3 className="text-2xl font-bold bg-gradient-to-r from-green-600 to-emerald-600 bg-clip-text text-transparent">Account Created Successfully!</h3>
+                <p className="text-gray-600 font-medium">
                   Redirecting you to the home page...
                 </p>
               </div>
             ) : (
               <>
                 {/* Email/Password Form First */}
-                <form onSubmit={handleSubmit} className="space-y-4 mb-6">
+                <form onSubmit={handleSubmit} className="space-y-5 mb-6">
                   {error && (
-                    <Alert variant="destructive">
+                    <Alert variant="destructive" className="border-red-200 bg-red-50 animate-in slide-in-from-top-2">
                       <AlertCircle className="h-4 w-4" />
-                      <AlertDescription>
+                      <AlertDescription className="font-medium">
                         {error}
                         {isEmailAlreadyInUse && (
                           <div className="mt-2">
-                            <Link href="/login" className="text-sm underline font-medium">
+                            <Link href="/login" className="text-sm underline font-medium text-red-700 hover:text-red-800">
                               Sign in instead
                             </Link>
                           </div>
@@ -237,71 +254,71 @@ export default function SignupPage() {
                   )}
 
                   <div className="space-y-2">
-                    <Label htmlFor="username">Username</Label>
-                    <div className="relative">
-                      <User className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                    <Label htmlFor="username" className="text-sm font-semibold text-gray-700">Username</Label>
+                    <div className="relative group">
+                      <User className="absolute left-3 top-1/2 transform -translate-y-1/2 text-amber-500 h-5 w-5 transition-colors group-focus-within:text-amber-600" />
                       <Input
                         id="username"
                         type="text"
                         placeholder="johndoe"
                         value={formData.username}
                         onChange={(e) => handleChange('username', e.target.value)}
-                        className={`pl-10 ${errors.username ? 'border-red-500' : ''}`}
+                        className={`pl-11 h-11 border-2 transition-all focus:border-amber-500 focus:ring-2 focus:ring-amber-200 ${errors.username ? 'border-red-500 focus:border-red-500 focus:ring-red-200' : 'border-gray-200'}`}
                         disabled={isLoading}
                       />
                     </div>
                     {errors.username && (
-                      <p className="text-sm text-red-500">{errors.username}</p>
+                      <p className="text-sm text-red-600 font-medium animate-in slide-in-from-top-1">{errors.username}</p>
                     )}
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="email">Email</Label>
-                    <div className="relative">
-                      <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                    <Label htmlFor="email" className="text-sm font-semibold text-gray-700">Email</Label>
+                    <div className="relative group">
+                      <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 text-amber-500 h-5 w-5 transition-colors group-focus-within:text-amber-600" />
                       <Input
                         id="email"
                         type="email"
                         placeholder="john@example.com"
                         value={formData.email}
                         onChange={(e) => handleChange('email', e.target.value)}
-                        className={`pl-10 ${errors.email ? 'border-red-500' : ''}`}
+                        className={`pl-11 h-11 border-2 transition-all focus:border-amber-500 focus:ring-2 focus:ring-amber-200 ${errors.email ? 'border-red-500 focus:border-red-500 focus:ring-red-200' : 'border-gray-200'}`}
                         disabled={isLoading}
                       />
                     </div>
                     {errors.email && (
-                      <p className="text-sm text-red-500">{errors.email}</p>
+                      <p className="text-sm text-red-600 font-medium animate-in slide-in-from-top-1">{errors.email}</p>
                     )}
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="password">Password</Label>
-                    <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                    <Label htmlFor="password" className="text-sm font-semibold text-gray-700">Password</Label>
+                    <div className="relative group">
+                      <Lock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-amber-500 h-5 w-5 transition-colors group-focus-within:text-amber-600" />
                       <Input
                         id="password"
                         type={showPassword ? 'text' : 'password'}
                         placeholder="••••••••"
                         value={formData.password}
                         onChange={(e) => handleChange('password', e.target.value)}
-                        className={`pl-10 pr-10 ${errors.password ? 'border-red-500' : ''}`}
+                        className={`pl-11 pr-11 h-11 border-2 transition-all focus:border-amber-500 focus:ring-2 focus:ring-amber-200 ${errors.password ? 'border-red-500 focus:border-red-500 focus:ring-red-200' : 'border-gray-200'}`}
                         disabled={isLoading}
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3 top-1/2 transform -translate-y-1/2 text-muted-foreground hover:text-foreground focus:outline-none"
+                        className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-amber-600 focus:outline-none transition-colors"
                         tabIndex={-1}
                       >
                         {showPassword ? (
-                          <EyeOff className="h-4 w-4" />
+                          <EyeOff className="h-5 w-5" />
                         ) : (
-                          <Eye className="h-4 w-4" />
+                          <Eye className="h-5 w-5" />
                         )}
                       </button>
                     </div>
                     {errors.password && (
-                      <p className="text-sm text-red-500">{errors.password}</p>
+                      <p className="text-sm text-red-600 font-medium animate-in slide-in-from-top-1">{errors.password}</p>
                     )}
                     {/* Show password requirements when user is typing */}
                     {formData.password.length > 0 && (
@@ -311,12 +328,12 @@ export default function SignupPage() {
 
                   <Button
                     type="submit"
-                    className="w-full"
+                    className="w-full h-12 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-semibold text-base shadow-lg hover:shadow-xl transition-all duration-300 transform hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none"
                     disabled={isLoading}
                   >
                     {isLoading ? (
                       <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                         Creating Account...
                       </>
                     ) : (
@@ -324,9 +341,9 @@ export default function SignupPage() {
                     )}
                   </Button>
 
-                  <div className="text-center text-sm text-muted-foreground">
+                  <div className="text-center text-sm text-gray-600 pt-2">
                     Already have an account?{' '}
-                    <Link href="/login" className="text-[var(--brand)] hover:underline">
+                    <Link href="/login" className="text-amber-600 hover:text-amber-700 font-semibold underline-offset-4 hover:underline transition-colors">
                       Sign in
                     </Link>
                   </div>

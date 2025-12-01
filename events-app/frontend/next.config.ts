@@ -17,6 +17,18 @@ const nextConfig: NextConfig = {
         port: "",
         pathname: "/**",
       },
+      {
+        protocol: "https",
+        hostname: "**.ticketmaster.com",
+        port: "",
+        pathname: "/**",
+      },
+      {
+        protocol: "https",
+        hostname: "**.eventbrite.com",
+        port: "",
+        pathname: "/**",
+      },
     ],
   },
   webpack: (config) => {
