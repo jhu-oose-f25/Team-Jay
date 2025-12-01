@@ -2,6 +2,8 @@
 
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
 import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest, InterestPreference, getProfile, ProfileDetails } from '@/lib/api';
+import { useUser, useAuth } from '@clerk/nextjs';
+import { authenticateWithBackend } from '@/lib/clerk-auth';
 
 interface ProfileContextType {
   profileId: string | null;
@@ -26,6 +28,8 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isClient, setIsClient] = useState(false);
+  const { user, isLoaded: isUserLoaded } = useUser();
+  const { getToken } = useAuth();
 
   const loadInterests = useCallback(async () => {
     try {
@@ -54,41 +58,59 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       setIsLoading(true);
       setError(null);
 
-      // Check if profile exists in localStorage
-      const storedProfileId = localStorage.getItem('profile_id');
-      
-      if (storedProfileId) {
-        setProfileId(storedProfileId);
-        let validProfileId: string | null = storedProfileId;
-        // Load profile details, interests and user preferences
+      // Wait for Clerk to load
+      if (!isUserLoaded) {
+        return;
+      }
+
+      // If user is authenticated with Clerk, authenticate with backend
+      if (user) {
         try {
-          const profileData = await getProfile(storedProfileId);
-          setProfile(profileData);
-        } catch (err: any) {
-          // If profile doesn't exist (404), clear invalid profile ID from localStorage
-          if (err?.status === 404 || err?.message?.includes('404') || err?.message?.includes('Not Found')) {
-            // Profile doesn't exist - silently clear invalid profile ID
-            localStorage.removeItem('profile_id');
-            setProfileId(null);
-            validProfileId = null; // Don't try to load user interests for invalid profile
+          const token = await getToken();
+          if (token) {
+            const result = await authenticateWithBackend(token);
+            const storedProfileId = result.profileId;
+          
+          if (storedProfileId) {
+            setProfileId(storedProfileId);
+            localStorage.setItem('profile_id', storedProfileId);
+            
+            // Load profile details, interests and user preferences
+            try {
+              const profileData = await getProfile(storedProfileId);
+              setProfile(profileData);
+            } catch (err: any) {
+              console.error('Failed to load profile details:', err);
+            }
+            
+            // Load interests and user preferences
+            await Promise.all([
+              loadInterests(),
+              loadUserInterests(storedProfileId)
+            ]);
           } else {
-            console.error('Failed to load profile details:', err);
+            await loadInterests();
           }
-          // Continue without profile details
-        }
-        
-        // Load interests and user preferences (only if profile is valid)
-        if (validProfileId) {
-          await Promise.all([
-            loadInterests(),
-            loadUserInterests(validProfileId)
-          ]);
-        } else {
-          await loadInterests();
+          } else {
+            await loadInterests();
+          }
+        } catch (err) {
+          console.error('Failed to authenticate with backend:', err);
+          // Fall back to localStorage check
+          const storedProfileId = localStorage.getItem('profile_id');
+          if (storedProfileId) {
+            setProfileId(storedProfileId);
+            await loadInterests();
+          } else {
+            await loadInterests();
+          }
         }
       } else {
-        // Don't auto-create profile - user must sign up/login
-        // Just load interests for the app
+        // No Clerk user - clear any stale profile data
+        // Don't load profiles from localStorage if user is not authenticated with Clerk
+        localStorage.removeItem('profile_id');
+        setProfileId(null);
+        setProfile(null);
         await loadInterests();
       }
     } catch (err) {
@@ -97,7 +119,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [isClient, loadInterests, loadUserInterests]);
+  }, [isClient, isUserLoaded, user, getToken, loadInterests, loadUserInterests]);
 
   // Set client flag when component mounts
   useEffect(() => {
