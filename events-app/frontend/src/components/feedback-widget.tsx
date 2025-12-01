@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { ThumbsUp, ThumbsDown, Star, Loader2 } from 'lucide-react';
+import { Star, Loader2 } from 'lucide-react';
 import { submitFeedback, FeedbackCreate } from '@/lib/api';
 import { EventItem } from '@/types/event';
 
@@ -42,15 +42,6 @@ export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: Feedba
     }
   };
 
-  const handleThumbsUp = () => {
-    console.log('Thumbs up clicked');
-    handleRating(5);
-  };
-  
-  const handleThumbsDown = () => {
-    console.log('Thumbs down clicked');
-    handleRating(1);
-  };
 
   if (submittedRating) {
     return (
@@ -80,42 +71,6 @@ export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: Feedba
         {error && (
           <p className="text-xs text-red-600">{error}</p>
         )}
-
-        <div className="flex items-center gap-2">
-          <Button
-            onClick={handleThumbsUp}
-            disabled={isSubmitting}
-            variant="outline"
-            size="sm"
-            className="flex-1"
-          >
-            {isSubmitting ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <>
-                <ThumbsUp className="h-4 w-4 mr-1" />
-                Good
-              </>
-            )}
-          </Button>
-
-          <Button
-            onClick={handleThumbsDown}
-            disabled={isSubmitting}
-            variant="outline"
-            size="sm"
-            className="flex-1"
-          >
-            {isSubmitting ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <>
-                <ThumbsDown className="h-4 w-4 mr-1" />
-                Not for me
-              </>
-            )}
-          </Button>
-        </div>
 
         <div className="flex items-center justify-center gap-1">
           {[1, 2, 3, 4, 5].map((rating) => (

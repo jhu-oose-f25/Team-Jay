@@ -1833,7 +1833,7 @@ def update_profile_interests(
             rows = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
                 {"id": item.id},
-            ).all()  # Fetch all results immediately to avoid cursor closure issues
+            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
             if rows:
                 resolved_id = rows[0][0]
 
@@ -1843,7 +1843,7 @@ def update_profile_interests(
             rows = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
                 {"slug": slug_value},
-            ).all()  # Fetch all results immediately to avoid cursor closure issues
+            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
             if rows:
                 resolved_id = rows[0][0]
 
@@ -1855,53 +1855,59 @@ def update_profile_interests(
         weight = max(0.0, min(1.0, item.weight))
         resolved.append((resolved_id, weight))
 
-    if replace:
-        # Replace mode: clear everything, then reinsert only >0 weights
-        run_sql(
-            text("""
-                set search_path=app,public;
-                DELETE FROM user_interests WHERE profile_id = :pid
-            """),
-            {"pid": effective_profile_id},
-        )
-        # Insert the current selection
-        for interest_id, weight in resolved:
-            if weight > 0.0:
-                run_sql(
+    # Use a transaction to ensure atomicity when updating multiple interests
+    try:
+        with engine.begin() as conn:
+            if replace:
+                # Replace mode: clear everything, then reinsert only >0 weights
+                conn.execute(
                     text("""
                         set search_path=app,public;
-                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-                        ON CONFLICT (profile_id, interest_id)
-                        DO UPDATE SET weight = EXCLUDED.weight
+                        DELETE FROM user_interests WHERE profile_id = :pid
                     """),
-                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                    {"pid": effective_profile_id},
                 )
-    else:
-        # Incremental mode: upsert positives, delete zeros
-        for interest_id, weight in resolved:
-            if weight <= 0.0:
-                run_sql(
-                    text("""
-                        set search_path=app,public;
-                        DELETE FROM user_interests
-                        WHERE profile_id = :pid AND interest_id = :iid
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id},
-                )
+                # Insert the current selection
+                for interest_id, weight in resolved:
+                    if weight > 0.0:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                                VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                                ON CONFLICT (profile_id, interest_id)
+                                DO UPDATE SET weight = EXCLUDED.weight
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                        )
             else:
-                run_sql(
-                    text("""
-                        set search_path=app,public;
-                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-                        ON CONFLICT (profile_id, interest_id)
-                        DO UPDATE SET weight = EXCLUDED.weight
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
-                )
-
-    return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
+                # Incremental mode: upsert positives, delete zeros
+                for interest_id, weight in resolved:
+                    if weight <= 0.0:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                DELETE FROM user_interests
+                                WHERE profile_id = :pid AND interest_id = :iid
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id},
+                        )
+                    else:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                                VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                                ON CONFLICT (profile_id, interest_id)
+                                DO UPDATE SET weight = EXCLUDED.weight
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                        )
+        
+        return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
+    except Exception as e:
+        logger.error(f"Error updating profile interests: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to update interests: {str(e)}")
 
 
 @app.get("/profiles/{profile_id}/interests", response_model=UserInterestsResponse, tags=["Profiles", "Interests"])
@@ -1918,30 +1924,45 @@ def get_profile_interests(
         header_profile_id = _validate_profile_id_header(x_profile_id)
         effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-        rows = run_sql(
-            text(
-                """
-                set search_path=app,public;
-                SELECT i.id, i.slug, i.name, ui.weight
-                FROM user_interests ui
-                JOIN interests i ON i.id = ui.interest_id
-                WHERE ui.profile_id = :pid
-                ORDER BY ui.weight DESC, i.name
-                """
-            ),
+        # Check if profile exists
+        profile_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
             {"pid": effective_profile_id},
-        ).mappings().all()
+        ).fetchone()
+        
+        if not profile_check:
+            # Profile doesn't exist yet, return empty interests (not an error)
+            logger.info(f"Profile {effective_profile_id} not found, returning empty interests")
+            return UserInterestsResponse(interests=[])
 
-        interests = [
-            UserInterestOut(
-                id=r["id"],
-                slug=r["slug"] or "",
-                name=r["name"],
-                weight=float(r["weight"]),
-            )
-            for r in rows
-        ]
+        # Use a connection context to ensure proper result handling
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    set search_path=app,public;
+                    SELECT i.id, i.slug, i.name, ui.weight
+                    FROM user_interests ui
+                    JOIN interests i ON i.id = ui.interest_id
+                    WHERE ui.profile_id = :pid
+                    ORDER BY ui.weight DESC, i.name
+                    """
+                ),
+                {"pid": effective_profile_id},
+            ).mappings().all()
+
+            interests = [
+                UserInterestOut(
+                    id=str(r["id"]),
+                    slug=r["slug"] or "",
+                    name=r["name"],
+                    weight=float(r["weight"]),
+                )
+                for r in rows
+            ]
         return UserInterestsResponse(interests=interests)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error fetching profile interests: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to fetch profile interests: {str(e)}")
@@ -2551,13 +2572,14 @@ def get_user_activity(
     - Events they're attending
     - Events they've attended
     """
-    header_profile_id = _validate_profile_id_header(x_profile_id)
-    effective_profile_id = header_profile_id if header_profile_id else profile_id
-    
-    now = datetime.now(timezone.utc)
-    
-    # Use a single connection context for all queries
-    with engine.connect() as conn:
+    try:
+        header_profile_id = _validate_profile_id_header(x_profile_id)
+        effective_profile_id = header_profile_id if header_profile_id else profile_id
+        
+        now = datetime.now(timezone.utc)
+        
+        # Use a single connection context for all queries
+        with engine.connect() as conn:
         # Verify profile exists
         profile_check = conn.execute(
             text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
@@ -2642,6 +2664,11 @@ def get_user_activity(
             "attending": [dict(r) for r in attending_events],
             "attended": [dict(r) for r in attended_events],
         }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error fetching user activity: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get user activity: {str(e)}")
 
 
 @app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
@@ -3031,10 +3058,16 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
+        # Convert profile_id string to UUID
+        try:
+            profile_uuid = UUID(feedback_data.profile_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
+        
         # Verify profile exists
         profile_check = run_sql(
             text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": feedback_data.profile_id},
+            {"pid": profile_uuid},
         ).fetchone()
         if not profile_check:
             raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
@@ -3063,7 +3096,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
             """),
             {
-                "pid": feedback_data.profile_id,
+                "pid": profile_uuid,
                 "eid": feedback_data.event_id,
                 "rating": feedback_data.rating,
                 "review_text": feedback_data.review_text,
@@ -3076,13 +3109,13 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
 
         try:
             process_feedback_learning(
-                profile_id=feedback_data.profile_id,
+                profile_id=profile_uuid,
                 event_id=feedback_data.event_id,
                 rating=feedback_data.rating
             )
         except Exception as e:
             # Log the error but don't fail the feedback submission
-            print(f"Warning: Learning update failed: {e}")
+            logger.warning(f"Learning update failed: {e}")
 
         return FeedbackResponse(
             id=result[0],

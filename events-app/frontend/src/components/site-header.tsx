@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
@@ -24,6 +24,10 @@ export function SiteHeader() {
   const { search, setSearch } = useSearch();
   const { profileId, profile, initializeProfile, clearProfile } = useProfile();
   const router = useRouter();
+  const pathname = usePathname();
+  
+  // Hide search bar on login and signup pages
+  const isAuthPage = pathname === '/login' || pathname === '/signup';
 
   const getInitials = () => {
     if (!profile) return null;
@@ -79,18 +83,20 @@ export function SiteHeader() {
             </span>
           </div>
 
-          {/* Desktop Search */}
-          <div className="hidden md:flex flex-1 max-w-md mx-8">
-            <div className="relative w-full">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
-              <Input
-                placeholder="Search events, venues, vibes…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-10 bg-white/50 border-border/50 focus:bg-white focus:border-[var(--brand)] focus:ring-1 focus:ring-[var(--brand)]"
-              />
+          {/* Desktop Search - Hidden on auth pages */}
+          {!isAuthPage && (
+            <div className="hidden md:flex flex-1 max-w-md mx-8">
+              <div className="relative w-full">
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                <Input
+                  placeholder="Search events, venues, vibes…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="pl-10 bg-white/50 border-border/50 focus:bg-white focus:border-[var(--brand)] focus:ring-1 focus:ring-[var(--brand)]"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Desktop Actions */}
           <div className="hidden md:flex items-center space-x-4">
@@ -169,16 +175,18 @@ export function SiteHeader() {
               </SheetTrigger>
               <SheetContent side="right" className="w-80">
                 <div className="flex flex-col space-y-6 mt-6">
-                  {/* Mobile Search */}
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
-                    <Input
-                      placeholder="Search events, venues, vibes…"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      className="pl-10"
-                    />
-                  </div>
+                  {/* Mobile Search - Hidden on auth pages */}
+                  {!isAuthPage && (
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                      <Input
+                        placeholder="Search events, venues, vibes…"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        className="pl-10"
+                      />
+                    </div>
+                  )}
 
                   {/* Mobile Actions */}
                   <div className="flex flex-col space-y-3">
