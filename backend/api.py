@@ -3072,11 +3072,12 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
-        # Convert profile_id string to UUID
+        # Convert profile_id to UUID if necessary (Pydantic already validates, but keep defensive)
+        raw_profile_id = feedback_data.profile_id
         try:
-            profile_uuid = UUID(feedback_data.profile_id)
+            profile_uuid = raw_profile_id if isinstance(raw_profile_id, UUID) else UUID(str(raw_profile_id))
         except ValueError:
-            raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
+            raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {raw_profile_id}")
         
         # Verify profile exists
         profile_check = run_sql(
