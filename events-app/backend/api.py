@@ -306,12 +306,6 @@ def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict
         attendance_rows = conn.execute(
             text("""
                 set search_path=app,public;
-                WITH friend_list AS (
-                    SELECT unnest(:friend_ids::text[])::uuid AS friend_id
-                ),
-                event_list AS (
-                    SELECT unnest(:event_ids::text[]) AS event_id
-                )
                 SELECT a.event_id::text AS event_id,
                        a.profile_id::text AS profile_id,
                        a.status,
@@ -319,9 +313,9 @@ def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict
                        p.first_name,
                        p.last_name
                 FROM attendance a
-                JOIN friend_list f ON f.friend_id = a.profile_id
-                JOIN event_list e ON e.event_id = a.event_id::text
                 JOIN profiles p ON p.id = a.profile_id
+                WHERE a.profile_id::text = ANY(:friend_ids)
+                  AND a.event_id::text = ANY(:event_ids)
             """),
             params,
         ).mappings().all()
@@ -329,21 +323,15 @@ def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict
         bookmark_rows = conn.execute(
             text("""
                 set search_path=app,public;
-                WITH friend_list AS (
-                    SELECT unnest(:friend_ids::text[])::uuid AS friend_id
-                ),
-                event_list AS (
-                    SELECT unnest(:event_ids::text[]) AS event_id
-                )
                 SELECT b.event_id::text AS event_id,
                        b.profile_id::text AS profile_id,
                        p.username,
                        p.first_name,
                        p.last_name
                 FROM bookmarks b
-                JOIN friend_list f ON f.friend_id = b.profile_id
-                JOIN event_list e ON e.event_id = b.event_id::text
                 JOIN profiles p ON p.id = b.profile_id
+                WHERE b.profile_id::text = ANY(:friend_ids)
+                  AND b.event_id::text = ANY(:event_ids)
             """),
             params,
         ).mappings().all()
