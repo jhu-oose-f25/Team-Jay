@@ -3079,45 +3079,46 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {raw_profile_id}")
         
-        # Verify profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": profile_uuid},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
+        with engine.begin() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": profile_uuid},
+            ).fetchone()
+            if not profile_check:
+                raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
 
-        # Verify event exists
-        event_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
-            {"eid": feedback_data.event_id},
-        ).fetchone()
-        if not event_check:
-            raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
+            # Verify event exists
+            event_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
+                {"eid": feedback_data.event_id},
+            ).fetchone()
+            if not event_check:
+                raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
 
-        # Upsert feedback
-        result = run_sql(
-            text("""
-                set search_path=app,public;
-                INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
-                SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
-                FROM events e WHERE e.id::text = :eid
-                ON CONFLICT (profile_id, event_id)
-                DO UPDATE SET 
-                    rating = EXCLUDED.rating,
-                    review_text = EXCLUDED.review_text,
-                    would_recommend = EXCLUDED.would_recommend,
-                    updated_at = now()
-                RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
-            """),
-            {
-                "pid": profile_uuid,
-                "eid": feedback_data.event_id,
-                "rating": feedback_data.rating,
-                "review_text": feedback_data.review_text,
-                "would_recommend": feedback_data.would_recommend,
-            },
-        ).fetchone()
+            # Upsert feedback
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
+                    SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
+                    FROM events e WHERE e.id::text = :eid
+                    ON CONFLICT (profile_id, event_id)
+                    DO UPDATE SET 
+                        rating = EXCLUDED.rating,
+                        review_text = EXCLUDED.review_text,
+                        would_recommend = EXCLUDED.would_recommend,
+                        updated_at = now()
+                    RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
+                """),
+                {
+                    "pid": profile_uuid,
+                    "eid": feedback_data.event_id,
+                    "rating": feedback_data.rating,
+                    "review_text": feedback_data.review_text,
+                    "would_recommend": feedback_data.would_recommend,
+                },
+            ).fetchone()
 
         if not result:
             raise HTTPException(status_code=500, detail="Failed to create/update feedback")
