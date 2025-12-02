@@ -350,8 +350,6 @@ def _fetch_friend_event_activity(
 
 
 def _process_friend_activity(attendance_rows, bookmark_rows):
-
-def _process_friend_activity(attendance_rows, bookmark_rows):
     stats: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
         "friends_attending": 0,
         "friends_interested": 0,
