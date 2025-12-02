@@ -35,6 +35,7 @@ import {
   CalendarCheck,
   CalendarPlus,
   DownloadCloud,
+  Users,
 } from "lucide-react";
 import { EventItem } from "@/types/event";
 import { FeedbackWidget } from "./feedback-widget";
@@ -164,6 +165,23 @@ function getCategoryGradient(categories: string[]): string {
   return categoryGradients[category] || categoryGradients.Other;
 }
 
+function formatFriendStatus(status?: string) {
+  switch (status) {
+    case "attending":
+      return "going";
+    case "interested":
+      return "interested";
+    case "attended":
+      return "attended";
+    case "bookmarked":
+      return "saved";
+    default:
+      return "active";
+  }
+}
+
+const FRIEND_BADGE_LIMIT = 3;
+
 // EventImage component with improved placeholder and category stock images
 function EventImage({ event }: { event: EventItem }) {
   const icon = getCategoryEmoji(event.categories);
@@ -256,6 +274,14 @@ export function EventCard({
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
+  const friendActivities = event.friendActivities || [];
+  const visibleFriendBadges = friendActivities.slice(0, FRIEND_BADGE_LIMIT);
+  const hiddenFriends = Math.max(
+    0,
+    friendActivities.length - FRIEND_BADGE_LIMIT
+  );
+  const hasFriendHighlights =
+    !!event.friendRecommendationReason || friendActivities.length > 0;
 
   // Check if event has location data
   const hasLocation = event.venue?.latitude && event.venue?.longitude;
@@ -644,10 +670,40 @@ export function EventCard({
                   </span>
                 )}
               </div>
-              {event.reasonBlurb && (
+              {event.reasonBlurb && !event.friendRecommendationReason && (
                 <span className="text-xs text-[var(--brand)] font-medium">
                   {event.reasonBlurb}
                 </span>
+              )}
+            </div>
+          )}
+
+          {hasFriendHighlights && (
+            <div className="mb-3 space-y-2">
+              {event.friendRecommendationReason && (
+                <div className="flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-700">
+                  <Users className="w-4 h-4" />
+                  <span>{event.friendRecommendationReason}</span>
+                </div>
+              )}
+              {visibleFriendBadges.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {visibleFriendBadges.map((friend) => (
+                    <Badge
+                      key={friend.profileId}
+                      className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                    >
+                      {(friend.displayName || friend.username || "Friend") +
+                        " · " +
+                        formatFriendStatus(friend.status)}
+                    </Badge>
+                  ))}
+                  {hiddenFriends > 0 && (
+                    <Badge className="text-xs bg-blue-50 text-blue-700 border-blue-200">
+                      +{hiddenFriends} more
+                    </Badge>
+                  )}
+                </div>
               )}
             </div>
           )}

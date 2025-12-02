@@ -131,7 +131,8 @@ Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
 ### Events
 
 - `GET /events` - Get personalized events
-  - Query params: `profile_id`, `strategy`, `categories`, `noise_levels`, `rank_by`, `date_start`, `date_end`
+  - Query params: `profile_id`, `strategy`, `categories`, `noise_levels`, `rank_by`, `date_start`, `date_end`, `friends_only`
+  - When `profile_id` is provided the response now includes `friends_attending`, `friends_interested`, `friends_attended`, `friends_bookmarked`, and `friend_activity` entries so the UI can highlight what your friends are planning to attend.
 - `GET /events/search` - Combined keyword + location + date search
 - `GET /events/near` - Location-based search with radius
 
