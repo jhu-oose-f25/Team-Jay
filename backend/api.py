@@ -3135,7 +3135,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         return FeedbackResponse(
             id=result[0],
             profile_id=result[1],
-            event_id=result[2],
+            event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
             would_recommend=result[5],
