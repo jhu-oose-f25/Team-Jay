@@ -5,7 +5,7 @@ from fastapi import FastAPI, Query, HTTPException, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
@@ -277,7 +277,11 @@ def _friend_reason(entry: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+def _fetch_friend_event_activity(
+    profile_id: UUID,
+    event_ids: List[str],
+    conn: Optional[Any] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Return friend engagement stats for the provided event IDs."""
     if not profile_id or not event_ids:
         return {}
@@ -286,8 +290,8 @@ def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict
     if not unique_event_ids:
         return {}
 
-    with engine.begin() as conn:
-        friend_rows = conn.execute(
+    def _collect(connection) -> Dict[str, Dict[str, Any]]:
+        friend_rows = connection.execute(
             text("""
                 set search_path=app,public;
                 SELECT following_id::text AS friend_id
@@ -301,41 +305,53 @@ def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict
         if not friend_ids:
             return {}
 
-        params = {"friend_ids": friend_ids, "event_ids": unique_event_ids}
+        attendance_sql = text("""
+            set search_path=app,public;
+            SELECT a.event_id::text AS event_id,
+                   a.profile_id::text AS profile_id,
+                   a.status,
+                   p.username,
+                   p.first_name,
+                   p.last_name
+            FROM attendance a
+            JOIN profiles p ON p.id = a.profile_id
+            WHERE a.profile_id::text IN :friend_ids
+              AND a.event_id::text IN :event_ids
+        """).bindparams(
+            bindparam("friend_ids", value=friend_ids, expanding=True),
+            bindparam("event_ids", value=unique_event_ids, expanding=True),
+        )
 
-        attendance_rows = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT a.event_id::text AS event_id,
-                       a.profile_id::text AS profile_id,
-                       a.status,
-                       p.username,
-                       p.first_name,
-                       p.last_name
-                FROM attendance a
-                JOIN profiles p ON p.id = a.profile_id
-                WHERE a.profile_id::text = ANY(:friend_ids)
-                  AND a.event_id::text = ANY(:event_ids)
-            """),
-            params,
-        ).mappings().all()
+        bookmark_sql = text("""
+            set search_path=app,public;
+            SELECT b.event_id::text AS event_id,
+                   b.profile_id::text AS profile_id,
+                   p.username,
+                   p.first_name,
+                   p.last_name
+            FROM bookmarks b
+            JOIN profiles p ON p.id = b.profile_id
+            WHERE b.profile_id::text IN :friend_ids
+              AND b.event_id::text IN :event_ids
+        """).bindparams(
+            bindparam("friend_ids", value=friend_ids, expanding=True),
+            bindparam("event_ids", value=unique_event_ids, expanding=True),
+        )
 
-        bookmark_rows = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT b.event_id::text AS event_id,
-                       b.profile_id::text AS profile_id,
-                       p.username,
-                       p.first_name,
-                       p.last_name
-                FROM bookmarks b
-                JOIN profiles p ON p.id = b.profile_id
-                WHERE b.profile_id::text = ANY(:friend_ids)
-                  AND b.event_id::text = ANY(:event_ids)
-            """),
-            params,
-        ).mappings().all()
+        attendance_rows = connection.execute(attendance_sql).mappings().all()
+        bookmark_rows = connection.execute(bookmark_sql).mappings().all()
+        return _process_friend_activity(attendance_rows, bookmark_rows)
 
+    if conn is not None:
+        return _collect(conn)
+
+    with engine.begin() as connection:
+        return _collect(connection)
+
+
+def _process_friend_activity(attendance_rows, bookmark_rows):
+
+def _process_friend_activity(attendance_rows, bookmark_rows):
     stats: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
         "friends_attending": 0,
         "friends_interested": 0,
@@ -362,7 +378,6 @@ def _fetch_friend_event_activity(profile_id: UUID, event_ids: List[str]) -> Dict
         entry["friends_bookmarked"] += 1
         _record_friend_activity(entry, row, "bookmarked")
 
-    # Finalize activity lists and reasons
     finalized: Dict[str, Dict[str, Any]] = {}
     for event_id, data in stats.items():
         activities = list(data["activities"].values())
@@ -1052,7 +1067,11 @@ def list_events(
 
             friend_activity_map: Dict[str, Dict[str, Any]] = {}
             if profile_id:
-                friend_activity_map = _fetch_friend_event_activity(profile_id, [str(r["id"]) for r in rows])
+                friend_activity_map = _fetch_friend_event_activity(
+                    profile_id,
+                    [str(r["id"]) for r in rows],
+                    conn=conn,
+                )
 
             items = []
             for r in rows:
@@ -1199,7 +1218,7 @@ def list_events(
         ev_ids = [str(r["id"]) for r in rows]
         friend_activity_map: Dict[str, Dict[str, Any]] = {}
         if profile_id:
-            friend_activity_map = _fetch_friend_event_activity(profile_id, ev_ids)
+            friend_activity_map = _fetch_friend_event_activity(profile_id, ev_ids, conn=conn)
         ev_matrix = load_event_interest_matrix(ev_ids)
 
         profile_vec: Dict[str, float] = {}
