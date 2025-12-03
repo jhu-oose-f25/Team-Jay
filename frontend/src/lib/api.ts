@@ -407,11 +407,34 @@ export async function getProfileInterests(
   profileId: string
 ): Promise<UserInterestsResponse> {
   try {
+    // Validate profileId format (should be a UUID)
+    if (!profileId || typeof profileId !== 'string') {
+      throw new Error('Invalid profile ID');
+    }
+
     const response = await fetch(
       `${API_BASE_URL}/profiles/${profileId}/interests`
     );
 
     if (!response.ok) {
+      // For 500 errors, provide more context
+      if (response.status === 500) {
+        let errorDetail = '';
+        try {
+          const errorData = await response.json();
+          errorDetail = errorData.detail || errorData.message || '';
+        } catch {
+          // If response is not JSON, use status text
+        }
+        throw new Error(
+          `Server error fetching profile interests: ${response.status} ${response.statusText}${errorDetail ? ` - ${errorDetail}` : ''}`
+        );
+      }
+      // For 404, profile might not exist yet (new user)
+      if (response.status === 404) {
+        // Return empty interests instead of throwing
+        return { interests: [] };
+      }
       throw new Error(
         `Failed to fetch profile interests: ${response.status} ${response.statusText}`
       );
@@ -420,6 +443,11 @@ export async function getProfileInterests(
     return await response.json();
   } catch (error) {
     console.error("Error fetching profile interests:", error);
+    // If it's a network error or 500, return empty interests as fallback
+    if (error instanceof TypeError || (error instanceof Error && error.message.includes('500'))) {
+      console.warn("Returning empty interests due to error:", error);
+      return { interests: [] };
+    }
     throw error;
   }
 }
@@ -951,6 +979,156 @@ export async function getAttendanceStatus(
   } catch (error) {
     console.error('Error getting attendance status:', error);
     return null;
+  }
+}
+
+// Reminders APIs
+export interface Reminder {
+  id: string;
+  profile_id: string;
+  event_id: string;
+  reminder_minutes: number;
+  notified: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function addReminder(
+  profileId: string,
+  eventId: string,
+  reminderMinutes: number = 60
+): Promise<Reminder> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/reminders/${eventId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ reminder_minutes: reminderMinutes }),
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to add reminder: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error adding reminder:", error);
+    throw error;
+  }
+}
+
+export async function removeReminder(
+  profileId: string,
+  eventId: string
+): Promise<void> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/reminders/${eventId}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to remove reminder: ${response.status} ${response.statusText}`
+      );
+    }
+  } catch (error) {
+    console.error("Error removing reminder:", error);
+    throw error;
+  }
+}
+
+export async function checkReminderStatus(
+  profileId: string,
+  eventId: string
+): Promise<Reminder | null> {
+  try {
+    if (!profileId || !eventId) {
+      return null;
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/reminders/${eventId}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      // 404 is expected when no reminder exists - this is normal, not an error
+      if (response.status === 404) {
+        return null;
+      }
+      // Only log non-404 errors as warnings
+      if (response.status !== 404) {
+        console.warn(`Failed to check reminder status: ${response.status} ${response.statusText}`);
+      }
+      return null;
+    }
+
+    return await response.json();
+  } catch (error) {
+    // Network errors are OK - just return null
+    // Don't log as error since 404s are expected
+    if (error instanceof TypeError) {
+      // Network error - silently return null
+      return null;
+    }
+    console.error("Error checking reminder status:", error);
+    return null;
+  }
+}
+
+export async function getUserReminders(
+  profileId: string
+): Promise<Reminder[]> {
+  try {
+    if (!profileId) {
+      return [];
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/profiles/${profileId}/reminders`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      // For 404, return empty array (no reminders yet)
+      if (response.status === 404) {
+        return [];
+      }
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Failed to get reminders: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting reminders:", error);
+    // Return empty array on error instead of throwing
+    return [];
   }
 }
 
