@@ -3267,7 +3267,11 @@ def remove_attendance(
 # === Reminders Endpoints ===
 class ReminderCreate(BaseModel):
     """Request body for creating a reminder"""
-    reminder_minutes: int = Field(60, ge=1, description="Minutes before event start to send reminder (default: 60)")
+    reminder_minutes: int = Field(
+        24 * 60,
+        ge=1,
+        description="Minutes before event start to send reminder (default: 24 hours)",
+    )
 
 
 class ReminderResponse(BaseModel):
