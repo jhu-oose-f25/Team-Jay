@@ -1,4 +1,4 @@
-import { EventItem, Category } from "@/types/event";
+import { EventItem, Category, FriendActivity } from "@/types/event";
 
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000").replace(
   /\/$/,
@@ -24,6 +24,19 @@ export interface ApiEvent {
   lon?: number;
   street?: string;
   postal_code?: string;
+  friends_attending?: number;
+  friends_interested?: number;
+  friends_attended?: number;
+  friends_bookmarked?: number;
+  friend_activity?: ApiFriendActivity[];
+  friend_recommendation_reason?: string;
+}
+
+export interface ApiFriendActivity {
+  profile_id: string;
+  display_name?: string;
+  username?: string;
+  status: FriendActivity["status"];
 }
 
 export interface ApiEventsResponse {
@@ -36,6 +49,15 @@ export interface ApiEventsResponse {
 
 // Convert API event to frontend EventItem format
 function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
+  const friendActivities: FriendActivity[] =
+    apiEvent.friend_activity?.map((activity) => ({
+      profileId: activity.profile_id,
+      displayName: activity.display_name,
+      username: activity.username,
+      status: activity.status,
+    })) || [];
+  const friendReason = apiEvent.friend_recommendation_reason || undefined;
+
   return {
     id: apiEvent.id,
     title: apiEvent.title,
@@ -57,6 +79,8 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
       name: apiEvent.organizer_name || apiEvent.provider || "Event Organizer",
     },
     provider: apiEvent.provider,
+    city: apiEvent.city || undefined,
+    state: apiEvent.state || undefined,
     distanceMiles: apiEvent.distance_mi,
     categories:
       apiEvent.category && apiEvent.category !== "Uncategorized"
@@ -64,8 +88,16 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
         : ["Other"],
     thumbnailUrl: undefined,
     popularity: Math.round(apiEvent.score * 100),
-    reasonBlurb: apiEvent.score > 0.8 ? "Highly recommended" : "Popular event",
+    reasonBlurb:
+      friendReason ||
+      (apiEvent.score > 0.8 ? "Highly recommended" : "Popular event"),
     explanations: apiEvent.explanations,
+    friendsGoingCount: apiEvent.friends_attending,
+    friendsInterestedCount: apiEvent.friends_interested,
+    friendsAttendedCount: apiEvent.friends_attended,
+    friendsSavedCount: apiEvent.friends_bookmarked,
+    friendActivities: friendActivities.length ? friendActivities : undefined,
+    friendRecommendationReason: friendReason,
   };
 }
 
