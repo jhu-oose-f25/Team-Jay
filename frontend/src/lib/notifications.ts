@@ -12,15 +12,15 @@ import { getUserReminders, Reminder, fetchEventsByIds } from './api';
 // Import API_BASE_URL from api.ts
 import { API_BASE_URL } from './api';
 
-export interface NotificationPermission {
-  state: NotificationPermissionState;
+export interface NotificationPermissionInfo {
+  state: NotificationPermission;
   canRequest: boolean;
 }
 
 /**
  * Request notification permission from the user
  */
-export async function requestNotificationPermission(): Promise<NotificationPermissionState> {
+export async function requestNotificationPermission(): Promise<NotificationPermission> {
   if (!('Notification' in window)) {
     console.warn('This browser does not support notifications');
     return 'denied';
@@ -42,7 +42,7 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 /**
  * Get current notification permission status
  */
-export function getNotificationPermission(): NotificationPermission {
+export function getNotificationPermission(): NotificationPermissionInfo {
   if (!('Notification' in window)) {
     return { state: 'denied', canRequest: false };
   }
@@ -225,4 +225,3 @@ export function formatReminderTime(minutes: number): string {
     return `${days} ${days === 1 ? 'day' : 'days'} before`;
   }
 }
-

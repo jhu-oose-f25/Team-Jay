@@ -35,6 +35,19 @@ export interface Organizer {
   verified?: boolean;
 }
 
+export type FriendActivityStatus =
+  | "bookmarked"
+  | "interested"
+  | "attending"
+  | "attended";
+
+export interface FriendActivity {
+  profileId: string;
+  displayName?: string;
+  username?: string;
+  status: FriendActivityStatus;
+}
+
 export interface EventItem {
   id: string;
   title: string;
@@ -44,6 +57,8 @@ export interface EventItem {
   venue: Venue;
   organizer: Organizer;
   provider?: string; // Source/provider (e.g., 'ticketmaster', 'eventbrite', 'jhu_events')
+  city?: string;
+  state?: string;
   distanceMiles?: number;
   categories: Category[];
   thumbnailUrl?: string;
@@ -58,4 +73,10 @@ export interface EventItem {
   maxAttendees?: number;
   currentAttendees?: number;
   tags?: string[];
+  friendsGoingCount?: number;
+  friendsInterestedCount?: number;
+  friendsAttendedCount?: number;
+  friendsSavedCount?: number;
+  friendActivities?: FriendActivity[];
+  friendRecommendationReason?: string;
 }
