@@ -840,6 +840,7 @@ def list_events(
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
+    friends_only: bool = Query(False, description="Show only events with friend activity (requires profile_id)"),
     q: Optional[str] = Query(None, description="Search query to filter events by title, description, or venue"),
 ):
     """
@@ -3990,7 +3991,6 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         return FeedbackResponse(
             id=result[0],
             profile_id=result[1],
-            event_id=str(result[2]),
             event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
