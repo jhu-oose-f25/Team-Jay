@@ -73,9 +73,6 @@ export interface EventItem {
   maxAttendees?: number;
   currentAttendees?: number;
   tags?: string[];
-  city?: string;
-  state?: string;
-  provider?: string;
   friendsGoingCount?: number;
   friendsInterestedCount?: number;
   friendsAttendedCount?: number;
