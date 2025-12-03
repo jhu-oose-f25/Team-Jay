@@ -627,6 +627,7 @@ def list_events(
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
+    q: Optional[str] = Query(None, description="Search query string (searches title, description, venue, organizer)"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -719,6 +720,16 @@ def list_events(
             for i, gt in enumerate(group_type_list):
                 count_params[f"group{i}"] = gt
         
+        # Add search filter
+        if q and q.strip():
+            search_term = q.strip()
+            where_conditions.append(
+                "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
+                "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
+                "e.city ILIKE :search_term)"
+            )
+            count_params["search_term"] = f"%{search_term}%"
+        
         # Build final count SQL with bookmark join if needed
         bookmark_join = ""
         if bookmarked_only:
@@ -806,6 +817,16 @@ def list_events(
                 filters.append(f"({group_conditions})")
                 for i, gt in enumerate(group_type_list):
                     params[f"group{i}"] = gt
+            
+            # Add search filter
+            if q and q.strip():
+                search_term = q.strip()
+                filters.append(
+                    "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
+                    "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
+                    "e.city ILIKE :search_term)"
+                )
+                params["search_term"] = f"%{search_term}%"
             
             filter_clause = ""
             if filters:
@@ -919,6 +940,16 @@ def list_events(
             score_filters.append(f"({group_conditions})")
             for i, gt in enumerate(group_type_list):
                 base_params[f"group{i}"] = gt
+        
+        # Add search filter
+        if q and q.strip():
+            search_term = q.strip()
+            score_filters.append(
+                "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
+                "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
+                "e.city ILIKE :search_term)"
+            )
+            base_params["search_term"] = f"%{search_term}%"
         
         filter_clause = ""
         if score_filters:
@@ -1039,8 +1070,10 @@ def list_events(
         end = start + page_size
         page_items = scored[start:end]
 
-        # Use filtered count if we filtered by categories
-        filtered_total = len(scored) if category_list else total_count
+        # Use filtered count if we filtered by categories or search
+        # (since we pull a candidate pool and filter in SQL, then score in memory)
+        has_filters = category_list or (q and q.strip())
+        filtered_total = len(scored) if has_filters else total_count
         total_pages = (filtered_total + page_size - 1) // page_size
         return EventsResponse(
             items=page_items,
