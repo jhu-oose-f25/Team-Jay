@@ -282,8 +282,7 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
     (value.datePreset && value.datePreset !== "All" ? 1 : 0) +
     (value.distance ? 1 : 0) +
     (value.rankBy && value.rankBy !== "score" ? 1 : 0) +
-    (value.bookmarkedOnly ? 1 : 0) +
-    (value.friendsOnly ? 1 : 0);
+    (value.bookmarkedOnly ? 1 : 0);
 
   const FilterContent = () => (
     <div className="space-y-4">
@@ -301,23 +300,6 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
           className="text-sm font-medium text-[var(--fg)] cursor-pointer"
         >
           ⭐ Show Favorites Only
-        </label>
-      </div>
-
-      {/* Friends going */}
-      <div className="flex items-center space-x-2">
-        <Checkbox
-          id="friends-only-mobile"
-          checked={value.friendsOnly || false}
-          onCheckedChange={(checked) =>
-            onChange?.({ ...value, friendsOnly: checked as boolean })
-          }
-        />
-        <label
-          htmlFor="friends-only-mobile"
-          className="text-sm font-medium text-[var(--fg)] cursor-pointer"
-        >
-          👥 Friends are going
         </label>
       </div>
 
@@ -453,7 +435,7 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
       {/* Desktop Layout */}
       <div className="hidden md:block">
         {/* Favorites Only Checkbox */}
-        <div className="mb-2 flex items-center space-x-2">
+        <div className="mb-4 flex items-center space-x-2">
           <Checkbox
             id="bookmarked-only"
             checked={value.bookmarkedOnly || false}
@@ -466,23 +448,6 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
             className="text-sm font-medium text-[var(--fg)] cursor-pointer"
           >
             ⭐ Show Favorites Only
-          </label>
-        </div>
-
-        {/* Friends going */}
-        <div className="mb-4 flex items-center space-x-2">
-          <Checkbox
-            id="friends-only"
-            checked={value.friendsOnly || false}
-            onCheckedChange={(checked) =>
-              onChange?.({ ...value, friendsOnly: checked as boolean })
-            }
-          />
-          <label
-            htmlFor="friends-only"
-            className="text-sm font-medium text-[var(--fg)] cursor-pointer"
-          >
-            👥 Friends are going
           </label>
         </div>
         
@@ -710,16 +675,6 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
                 ⭐ Favorites Only
               </Badge>
             )}
-            {value.friendsOnly && (
-              <Badge className="text-xs border transition-colors bg-blue-100 text-blue-700 border-blue-200 hover:bg-blue-200">
-                👥 Friends going
-              </Badge>
-            )}
-            {value.friendsOnly && (
-              <Badge className="text-xs border transition-colors bg-blue-100 text-blue-700 border-blue-200 hover:bg-blue-200">
-                👥 Friends going
-              </Badge>
-            )}
             {value.datePreset && value.datePreset !== "All" && (
               <Badge
                 className={`text-xs border transition-colors ${getDatePresetBadgeStyle(
@@ -800,11 +755,6 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters Display */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
-            {value.bookmarkedOnly && (
-              <Badge className="text-xs border transition-colors bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20">
-                ⭐ Favorites Only
-              </Badge>
-            )}
             {value.datePreset && value.datePreset !== "All" && (
               <Badge
                 className={`text-xs border transition-colors ${getDatePresetBadgeStyle(
