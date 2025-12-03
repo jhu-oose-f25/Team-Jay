@@ -7,8 +7,10 @@
  * - Scheduling and sending browser notifications
  */
 
-import { getUserReminders, Reminder } from './api';
-import { fetchEventsFromAPI } from './api';
+import { getUserReminders, Reminder, fetchEventsByIds } from './api';
+
+// Import API_BASE_URL from api.ts
+import { API_BASE_URL } from './api';
 
 export interface NotificationPermission {
   state: NotificationPermissionState;
@@ -101,28 +103,86 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
       return;
     }
 
-    // For now, we'll simplify the notification checking
-    // The full implementation would require:
-    // 1. Storing event.start_at with the reminder, OR
-    // 2. A backend endpoint to get events by IDs, OR  
-    // 3. A backend job to handle notifications
-    
-    // For MVP, we'll just ensure the service runs without errors
-    // Users can still set reminders, and they'll be stored in the database
-    // A backend job can process them later
-    
-    const now = new Date();
-    
-    // Log that reminders are being checked (for debugging)
-    if (reminders.length > 0) {
-      console.debug(`Checking ${reminders.length} reminder(s) for user ${profileId}`);
+    // Filter out reminders that have already been notified
+    const activeReminders = reminders.filter(r => !r.notified);
+    if (activeReminders.length === 0) {
+      return;
     }
+
+    // Get event IDs
+    const eventIds = activeReminders.map(r => r.event_id);
     
-    // Note: To fully implement notifications, we need event start times
-    // This would be done by either:
-    // - Adding event.start_at to the reminders table
-    // - Or creating a backend endpoint: GET /events/batch?ids=id1,id2,id3
-    // - Or using a backend scheduled job to check and send notifications
+    // Fetch event details
+    const events = await fetchEventsByIds(eventIds);
+    if (events.length === 0) {
+      // Log if we have reminders but no events found (for debugging)
+      if (activeReminders.length > 0) {
+        console.warn(`No events found for ${activeReminders.length} reminder(s). Event IDs:`, eventIds);
+      }
+      return;
+    }
+
+    // Create a map of event_id -> event for quick lookup
+    const eventMap = new Map(events.map(e => [e.id, e]));
+
+    const now = new Date();
+    const remindersToNotify: Array<{ reminder: Reminder; event: typeof events[0] }> = [];
+
+    // Check each reminder to see if it's time to send
+    for (const reminder of activeReminders) {
+      const event = eventMap.get(reminder.event_id);
+      if (!event) continue;
+
+      const eventStart = new Date(event.startAt);
+      const reminderTime = new Date(eventStart.getTime() - reminder.reminder_minutes * 60 * 1000);
+
+      // Check if reminder time has passed (with 1 minute tolerance)
+      const timeDiff = now.getTime() - reminderTime.getTime();
+      if (timeDiff >= 0 && timeDiff < 2 * 60 * 1000) { // Within 2 minutes of reminder time
+        remindersToNotify.push({ reminder, event });
+      }
+    }
+
+    // Send notifications for reminders that are due
+    for (const { reminder, event } of remindersToNotify) {
+      // Send browser notification
+      const notificationTitle = `Event Reminder: ${event.title}`;
+      const eventStartTime = new Date(event.startAt);
+      const timeStr = eventStartTime.toLocaleString('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      
+      const venueInfo = event.venue?.name || event.venue?.city || event.city || 'Location TBD';
+      
+      sendNotification(notificationTitle, {
+        body: `${event.title} starts ${formatReminderTime(reminder.reminder_minutes)} (${timeStr})\n${venueInfo}`,
+        icon: '/favicon.ico',
+        tag: `reminder-${reminder.id}`,
+        requireInteraction: false,
+      });
+
+      // Also show browser alert
+      const alertMessage = `🔔 Event Reminder\n\n${event.title}\n\nStarts: ${timeStr}\nLocation: ${venueInfo}`;
+      alert(alertMessage);
+
+      // Call backend to send email and mark as notified
+      try {
+        await fetch(`${API_BASE_URL}/profiles/${profileId}/reminders/${reminder.event_id}/notify`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+        }).catch(err => {
+          console.warn('Failed to notify backend (email may not be sent):', err);
+        });
+      } catch (err) {
+        console.warn('Error calling notify endpoint:', err);
+      }
+    }
   } catch (error) {
     console.error('Error checking reminders:', error);
   }

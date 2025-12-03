@@ -1,6 +1,6 @@
 import { EventItem, Category } from "@/types/event";
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000").replace(
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000").replace(
   /\/$/,
   ""
 );
@@ -179,6 +179,55 @@ export async function fetchEventsFromAPI(
     }
     console.error("Error fetching events from API:", error);
     throw error;
+  }
+}
+
+export async function fetchEventsByIds(eventIds: string[]): Promise<EventItem[]> {
+  try {
+    if (!eventIds || eventIds.length === 0) {
+      return [];
+    }
+
+    const params = new URLSearchParams({
+      event_ids: eventIds.join(','),
+    });
+
+    const response = await fetch(
+      `${API_BASE_URL}/events/batch?${params.toString()}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(10000), // 10 second timeout
+      }
+    );
+
+    if (!response.ok) {
+      // Log more details for debugging
+      const errorText = await response.text().catch(() => '');
+      console.error(`Failed to fetch events by IDs: ${response.status} ${response.statusText}`, {
+        url: `${API_BASE_URL}/events/batch?${params.toString()}`,
+        eventIds,
+        errorText
+      });
+      throw new Error(
+        `API request failed: ${response.status} ${response.statusText}`
+      );
+    }
+
+    const apiEvents: ApiEvent[] = await response.json();
+    return apiEvents.map(convertApiEventToEventItem);
+  } catch (error: any) {
+    // Log detailed error information
+    console.error("Error fetching events by IDs:", {
+      error: error.message || error,
+      eventIds,
+      url: `${API_BASE_URL}/events/batch`,
+    });
+    // Return empty array instead of throwing to prevent breaking the reminder service
+    // This allows the reminder service to continue even if some events can't be fetched
+    return [];
   }
 }
 
