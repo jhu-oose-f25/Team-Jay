@@ -3608,55 +3608,61 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
-        # Convert profile_id string to UUID
-        try:
-            profile_uuid = UUID(feedback_data.profile_id)
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
+        # Convert profile_id to UUID (if it's a string)
+        if isinstance(feedback_data.profile_id, UUID):
+            profile_uuid = feedback_data.profile_id
+        else:
+            try:
+                profile_uuid = UUID(feedback_data.profile_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
         
-        # Verify profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": profile_uuid},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
+        # Use engine.begin() to manage transaction properly
+        with engine.begin() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": profile_uuid},
+            ).fetchone()
+            if not profile_check:
+                raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
 
-        # Verify event exists
-        event_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
-            {"eid": feedback_data.event_id},
-        ).fetchone()
-        if not event_check:
-            raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
+            # Verify event exists
+            event_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
+                {"eid": feedback_data.event_id},
+            ).fetchone()
+            if not event_check:
+                raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
 
-        # Upsert feedback
-        result = run_sql(
-            text("""
-                set search_path=app,public;
-                INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
-                SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
-                FROM events e WHERE e.id::text = :eid
-                ON CONFLICT (profile_id, event_id)
-                DO UPDATE SET 
-                    rating = EXCLUDED.rating,
-                    review_text = EXCLUDED.review_text,
-                    would_recommend = EXCLUDED.would_recommend,
-                    updated_at = now()
-                RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
-            """),
-            {
-                "pid": profile_uuid,
-                "eid": feedback_data.event_id,
-                "rating": feedback_data.rating,
-                "review_text": feedback_data.review_text,
-                "would_recommend": feedback_data.would_recommend,
-            },
-        ).fetchone()
+            # Upsert feedback
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
+                    SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
+                    FROM events e WHERE e.id::text = :eid
+                    ON CONFLICT (profile_id, event_id)
+                    DO UPDATE SET 
+                        rating = EXCLUDED.rating,
+                        review_text = EXCLUDED.review_text,
+                        would_recommend = EXCLUDED.would_recommend,
+                        updated_at = now()
+                    RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
+                """),
+                {
+                    "pid": profile_uuid,
+                    "eid": feedback_data.event_id,
+                    "rating": feedback_data.rating,
+                    "review_text": feedback_data.review_text,
+                    "would_recommend": feedback_data.would_recommend,
+                },
+            ).fetchone()
 
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to create/update feedback")
+            if not result:
+                raise HTTPException(status_code=500, detail="Failed to create/update feedback")
 
+        # Trigger learning updates (log errors but don't fail the request)
         try:
             process_feedback_learning(
                 profile_id=profile_uuid,
@@ -3664,13 +3670,14 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 rating=feedback_data.rating
             )
         except Exception as e:
-            # Log the error but don't fail the feedback submission
-            logger.warning(f"Learning update failed: {e}")
+            # Log the error with full traceback but don't fail the feedback submission
+            import traceback
+            logger.error(f"Learning update failed for profile {profile_uuid}, event {feedback_data.event_id}: {e}\n{traceback.format_exc()}")
 
         return FeedbackResponse(
-            id=result[0],
-            profile_id=result[1],
-            event_id=result[2],
+            id=str(result[0]),
+            profile_id=str(result[1]),
+            event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
             would_recommend=result[5],
@@ -3681,6 +3688,8 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     except HTTPException:
         raise
     except Exception as e:
+        import traceback
+        logger.error(f"Feedback endpoint error: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Failed to process feedback: {str(e)}")
 
 
@@ -3727,8 +3736,8 @@ def get_feedback(
 
         items = [
             FeedbackItem(
-                id=r["id"],
-                event_id=r["event_id"],
+                id=str(r["id"]),
+                event_id=str(r["event_id"]),
                 event_title=r["event_title"],
                 rating=r["rating"],
                 review_text=r["review_text"],

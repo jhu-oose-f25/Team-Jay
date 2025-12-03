@@ -1,11 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Star, Loader2 } from 'lucide-react';
-import { submitFeedback, FeedbackCreate } from '@/lib/api';
+import { submitFeedback, getUserFeedback, FeedbackCreate } from '@/lib/api';
 import { EventItem } from '@/types/event';
 
 interface FeedbackWidgetProps {
@@ -18,6 +18,32 @@ export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: Feedba
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedRating, setSubmittedRating] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Load existing feedback on mount
+  useEffect(() => {
+    const loadExistingFeedback = async () => {
+      if (!profileId || !event.id) {
+        setIsLoading(false);
+        return;
+      }
+
+      try {
+        const feedbackList = await getUserFeedback(profileId);
+        const existingFeedback = feedbackList.find(f => f.event_id === event.id);
+        
+        if (existingFeedback) {
+          setSubmittedRating(existingFeedback.rating);
+        }
+      } catch (err) {
+        console.error('Failed to load existing feedback:', err);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    loadExistingFeedback();
+  }, [profileId, event.id]);
 
   const handleRating = async (rating: number) => {
     try {
@@ -42,6 +68,17 @@ export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: Feedba
     }
   };
 
+
+  if (isLoading) {
+    return (
+      <Card className="p-3">
+        <div className="flex items-center justify-center gap-2 text-gray-500">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span className="text-sm">Loading...</span>
+        </div>
+      </Card>
+    );
+  }
 
   if (submittedRating) {
     return (
