@@ -839,9 +839,8 @@ def list_events(
     group_types: Optional[str] = Query(None, description="Filter by group types (comma-separated, e.g., 'big_group,family')"),
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
+    q: Optional[str] = Query(None, description="Full-text search across title, description, venue, organizer, and city"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
-    friends_only: bool = Query(False, description="Show only events with friend activity (requires profile_id)"),
-    q: Optional[str] = Query(None, description="Search query to filter events by title, description, or venue"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -3918,7 +3917,8 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
-        # Convert profile_id to UUID (it might come as UUID or string)
+        # Convert profile_id to UUID if necessary (Pydantic already validates, but keep defensive)
+        raw_profile_id = feedback_data.profile_id
         try:
             if isinstance(feedback_data.profile_id, str):
                 profile_uuid = UUID(feedback_data.profile_id)
@@ -3927,9 +3927,6 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
         
-        logger.info(f"Submitting feedback for profile {profile_uuid}, event {feedback_data.event_id}, rating {feedback_data.rating}")
-        
-        # Use a single connection for all queries to avoid pool exhaustion
         with engine.begin() as conn:
             # Verify profile exists
             profile_check = conn.execute(
@@ -3975,9 +3972,10 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
             ).fetchone()
             logger.info(f"Upsert result: {result}")
 
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to create/update feedback")
+            if not result:
+                raise HTTPException(status_code=500, detail="Failed to create/update feedback")
 
+        # Trigger learning updates (log errors but don't fail the request)
         try:
             process_feedback_learning(
                 profile_id=profile_uuid,
@@ -3985,12 +3983,18 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 rating=feedback_data.rating
             )
         except Exception as e:
-            # Log the error but don't fail the feedback submission
-            logger.warning(f"Learning update failed: {e}")
+            # Log the error with full traceback but don't fail the feedback submission
+            import traceback
+            logger.error(f"Learning update failed for profile {profile_uuid}, event {feedback_data.event_id}: {e}\n{traceback.format_exc()}")
 
         return FeedbackResponse(
+<<<<<<< HEAD
+            id=str(result[0]),
+            profile_id=str(result[1]),
+=======
             id=result[0],
             profile_id=result[1],
+>>>>>>> f72c56bbf9d7d8be10251f81e57f5bc294500317
             event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
@@ -4002,7 +4006,6 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to process feedback: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to process feedback: {str(e)}")
 
 
@@ -4052,7 +4055,7 @@ def get_feedback(
         items = [
             FeedbackItem(
                 id=r["id"],
-                event_id=str(r["event_id"]),
+                event_id=r["event_id"],
                 event_title=r["event_title"],
                 rating=r["rating"],
                 review_text=r["review_text"],
