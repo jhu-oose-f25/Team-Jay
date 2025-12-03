@@ -838,6 +838,7 @@ def list_events(
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
+    friends_only: bool = Query(False, description="Show events where friends have activity (requires profile_id)"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
