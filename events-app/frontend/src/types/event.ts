@@ -57,6 +57,8 @@ export interface EventItem {
   venue: Venue;
   organizer: Organizer;
   provider?: string; // Source/provider (e.g., 'ticketmaster', 'eventbrite', 'jhu_events')
+  city?: string;
+  state?: string;
   distanceMiles?: number;
   categories: Category[];
   thumbnailUrl?: string;
@@ -71,6 +73,9 @@ export interface EventItem {
   maxAttendees?: number;
   currentAttendees?: number;
   tags?: string[];
+  city?: string;
+  state?: string;
+  provider?: string;
   friendsGoingCount?: number;
   friendsInterestedCount?: number;
   friendsAttendedCount?: number;
