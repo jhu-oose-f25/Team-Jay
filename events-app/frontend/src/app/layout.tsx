@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
-import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
@@ -23,22 +22,20 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <ClerkProvider>
-      <html lang="en">
-        <body className={`${inter.variable} antialiased`} suppressHydrationWarning={true}>
-          <ProfileProvider>
-            <SearchProvider>
-              <div className="min-h-screen bg-[var(--bg)]">
-                <SiteHeader />
-                <main className="flex-1">
-                  {children}
-                </main>
-                <SiteFooter />
-              </div>
-            </SearchProvider>
-          </ProfileProvider>
-        </body>
-      </html>
-    </ClerkProvider>
+    <html lang="en">
+      <body className={`${inter.variable} antialiased`} suppressHydrationWarning={true}>
+        <ProfileProvider>
+          <SearchProvider>
+            <div className="min-h-screen bg-[var(--bg)]">
+              <SiteHeader />
+              <main className="flex-1">
+                {children}
+              </main>
+              <SiteFooter />
+            </div>
+          </SearchProvider>
+        </ProfileProvider>
+      </body>
+    </html>
   );
 }
