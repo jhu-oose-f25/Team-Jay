@@ -12,16 +12,19 @@ import { getUserReminders, Reminder, fetchEventsByIds } from './api';
 // Import API_BASE_URL from api.ts
 import { API_BASE_URL } from './api';
 
-export interface NotificationPermission {
-  state: NotificationPermissionState;
+// Store the interval ID so we can clear it later
+let reminderInterval: NodeJS.Timeout | null = null;
+
+export interface NotificationPermissionStatus {
+  state: 'default' | 'granted' | 'denied';
   canRequest: boolean;
 }
 
 /**
  * Request notification permission from the user
  */
-export async function requestNotificationPermission(): Promise<NotificationPermissionState> {
-  if (!('Notification' in window)) {
+export async function requestNotificationPermission(): Promise<'default' | 'granted' | 'denied'> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
     console.warn('This browser does not support notifications');
     return 'denied';
   }
@@ -42,8 +45,8 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 /**
  * Get current notification permission status
  */
-export function getNotificationPermission(): NotificationPermission {
-  if (!('Notification' in window)) {
+export function getNotificationPermission(): NotificationPermissionStatus {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
     return { state: 'denied', canRequest: false };
   }
 
@@ -61,7 +64,7 @@ export function sendNotification(
   title: string,
   options?: NotificationOptions
 ): Notification | null {
-  if (!('Notification' in window)) {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
     console.warn('This browser does not support notifications');
     return null;
   }
@@ -71,24 +74,17 @@ export function sendNotification(
     return null;
   }
 
-  const defaultOptions: NotificationOptions = {
-    icon: '/favicon.ico',
-    badge: '/favicon.ico',
-    tag: 'event-reminder',
-    requireInteraction: false,
-    ...options,
-  };
-
   try {
-    return new Notification(title, defaultOptions);
+    const notification = new Notification(title, options);
+    return notification;
   } catch (error) {
-    console.error('Error sending notification:', error);
+    console.error('Failed to send notification:', error);
     return null;
   }
 }
 
 /**
- * Check reminders and send notifications for events that need reminders
+ * Check reminders and send notifications for upcoming events
  */
 export async function checkAndSendReminders(profileId: string): Promise<void> {
   if (!profileId) {
@@ -96,39 +92,35 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
   }
 
   try {
-    // Get all user reminders (returns empty array on error)
+    // Get all reminders for this user
     const reminders = await getUserReminders(profileId);
     
     if (!reminders || reminders.length === 0) {
       return;
     }
 
-    // Filter out reminders that have already been notified
+    // Filter for reminders that haven't been notified yet
     const activeReminders = reminders.filter(r => !r.notified);
     if (activeReminders.length === 0) {
       return;
     }
 
-    // Get event IDs
+    // Get event IDs from active reminders
     const eventIds = activeReminders.map(r => r.event_id);
     
-    // Fetch event details
+    // Fetch event details using batch API
     const events = await fetchEventsByIds(eventIds);
     if (events.length === 0) {
-      // Log if we have reminders but no events found (for debugging)
-      if (activeReminders.length > 0) {
-        console.warn(`No events found for ${activeReminders.length} reminder(s). Event IDs:`, eventIds);
-      }
       return;
     }
 
-    // Create a map of event_id -> event for quick lookup
+    // Create a map for quick event lookup
     const eventMap = new Map(events.map(e => [e.id, e]));
 
     const now = new Date();
     const remindersToNotify: Array<{ reminder: Reminder; event: typeof events[0] }> = [];
 
-    // Check each reminder to see if it's time to send
+    // Check each reminder to see if it's time to notify
     for (const reminder of activeReminders) {
       const event = eventMap.get(reminder.event_id);
       if (!event) continue;
@@ -136,16 +128,15 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
       const eventStart = new Date(event.startAt);
       const reminderTime = new Date(eventStart.getTime() - reminder.reminder_minutes * 60 * 1000);
 
-      // Check if reminder time has passed (with 1 minute tolerance)
+      // Check if we're within the reminder window (current time >= reminder time and < 2 minutes past)
       const timeDiff = now.getTime() - reminderTime.getTime();
       if (timeDiff >= 0 && timeDiff < 2 * 60 * 1000) { // Within 2 minutes of reminder time
         remindersToNotify.push({ reminder, event });
       }
     }
 
-    // Send notifications for reminders that are due
+    // Send notifications for all reminders that are due
     for (const { reminder, event } of remindersToNotify) {
-      // Send browser notification
       const notificationTitle = `Event Reminder: ${event.title}`;
       const eventStartTime = new Date(event.startAt);
       const timeStr = eventStartTime.toLocaleString('en-US', {
@@ -156,8 +147,9 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
         minute: '2-digit',
       });
       
-      const venueInfo = event.venue?.name || event.venue?.city || event.city || 'Location TBD';
+      const venueInfo = event.venue?.name || event.venue?.city || 'Location TBD';
       
+      // Send browser notification
       sendNotification(notificationTitle, {
         body: `${event.title} starts ${formatReminderTime(reminder.reminder_minutes)} (${timeStr})\n${venueInfo}`,
         icon: '/favicon.ico',
@@ -165,22 +157,22 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
         requireInteraction: false,
       });
 
-      // Also show browser alert
+      // Also show an alert for immediate visibility
       const alertMessage = `🔔 Event Reminder\n\n${event.title}\n\nStarts: ${timeStr}\nLocation: ${venueInfo}`;
       alert(alertMessage);
 
-      // Call backend to send email and mark as notified
+      // Mark reminder as notified in the backend
       try {
         await fetch(`${API_BASE_URL}/profiles/${profileId}/reminders/${reminder.event_id}/notify`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
-        }).catch(err => {
-          console.warn('Failed to notify backend (email may not be sent):', err);
         });
-      } catch (err) {
-        console.warn('Error calling notify endpoint:', err);
+        console.log(`Reminder ${reminder.id} for event ${reminder.event_id} marked as notified.`);
+      } catch (error) {
+        console.error(`Failed to mark reminder ${reminder.id} as notified or send email:`, error);
+        // Continue even if marking as notified fails
       }
     }
   } catch (error) {
@@ -190,39 +182,54 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
 
 /**
  * Start the reminder checking service
- * Checks for reminders every minute
  */
-export function startReminderService(profileId: string): () => void {
+export function startReminderService(profileId: string): void {
   if (!profileId) {
-    return () => {}; // Return no-op cleanup function
+    console.warn('Cannot start reminder service without profile ID');
+    return;
+  }
+
+  // Clear any existing interval
+  if (reminderInterval) {
+    clearInterval(reminderInterval);
   }
 
   // Check immediately
   checkAndSendReminders(profileId);
 
   // Then check every minute
-  const intervalId = setInterval(() => {
+  reminderInterval = setInterval(() => {
     checkAndSendReminders(profileId);
-  }, 60 * 1000); // 1 minute
+  }, 60 * 1000); // Check every minute
 
-  // Return cleanup function
-  return () => {
-    clearInterval(intervalId);
-  };
+  console.log('Reminder service started for profile:', profileId);
 }
 
 /**
- * Format reminder time for display
+ * Stop the reminder checking service
  */
-export function formatReminderTime(minutes: number): string {
-  if (minutes < 60) {
-    return `${minutes} min before`;
-  } else if (minutes < 1440) {
-    const hours = Math.floor(minutes / 60);
-    return `${hours} ${hours === 1 ? 'hour' : 'hours'} before`;
-  } else {
-    const days = Math.floor(minutes / 1440);
-    return `${days} ${days === 1 ? 'day' : 'days'} before`;
+export function stopReminderService(): void {
+  if (reminderInterval) {
+    clearInterval(reminderInterval);
+    reminderInterval = null;
+    console.log('Reminder service stopped');
   }
 }
 
+/**
+ * Format reminder time in human-readable format
+ */
+export function formatReminderTime(minutes: number): string {
+  if (minutes < 60) {
+    return `in ${minutes} minute${minutes !== 1 ? 's' : ''}`;
+  }
+  
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  
+  if (remainingMinutes === 0) {
+    return `in ${hours} hour${hours !== 1 ? 's' : ''}`;
+  }
+  
+  return `in ${hours} hour${hours !== 1 ? 's' : ''} ${remainingMinutes} minute${remainingMinutes !== 1 ? 's' : ''}`;
+}

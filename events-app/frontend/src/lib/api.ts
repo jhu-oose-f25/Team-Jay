@@ -550,6 +550,37 @@ export async function submitFeedback(
   }
 }
 
+export async function getUserFeedback(
+  profileId: string
+): Promise<FeedbackResponse[]> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/feedback?profile_id=${profileId}&limit=100`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      if (response.status === 404) {
+        return [];
+      }
+      throw new Error(
+        `Failed to get user feedback: ${response.status} ${response.statusText}`
+      );
+    }
+
+    const data = await response.json();
+    return data.items || [];
+  } catch (error) {
+    console.error("Error getting user feedback:", error);
+    return [];
+  }
+}
+
 // Follow/Following APIs
 export interface ProfileSummary {
   id: string;
