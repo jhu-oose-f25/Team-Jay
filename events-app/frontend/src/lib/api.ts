@@ -79,6 +79,8 @@ function convertApiEventToEventItem(apiEvent: ApiEvent): EventItem {
       name: apiEvent.organizer_name || apiEvent.provider || "Event Organizer",
     },
     provider: apiEvent.provider,
+    city: apiEvent.city || undefined,
+    state: apiEvent.state || undefined,
     distanceMiles: apiEvent.distance_mi,
     categories:
       apiEvent.category && apiEvent.category !== "Uncategorized"
