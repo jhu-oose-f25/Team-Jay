@@ -86,6 +86,7 @@ export async function fetchEventsFromAPI(
     strategy?: "bandit" | "classic";
     explain?: boolean;
     bookmarkedOnly?: boolean;
+    search?: string;
   }
 ): Promise<{ items: EventItem[]; total: number; totalPages?: number }> {
   try {
@@ -132,6 +133,9 @@ export async function fetchEventsFromAPI(
     }
     if (filters?.bookmarkedOnly) {
       params.append("bookmarked_only", "true");
+    }
+    if (filters?.search && filters.search.trim()) {
+      params.append("q", filters.search.trim());
     }
 
     const response = await fetch(
