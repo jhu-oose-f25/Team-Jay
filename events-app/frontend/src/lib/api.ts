@@ -249,21 +249,21 @@ export interface OAuthAuthResponse {
 }
 
 export async function authenticateOAuth(
-  provider: "google" | "facebook" | "apple" | "firebase",
+  provider: "google" | "facebook" | "apple" | "firebase" | "clerk",
   token: string,
   username?: string
 ): Promise<OAuthAuthResponse> {
   try {
-    // Use firebase endpoint for Firebase tokens, otherwise use provider endpoint
-    const endpoint = provider === "firebase" ? "firebase" : provider;
+    // Use firebase endpoint for Firebase tokens, clerk endpoint for Clerk tokens, otherwise use provider endpoint
+    const endpoint = provider === "firebase" ? "firebase" : provider === "clerk" ? "clerk" : provider;
     const body: any = {
       token,
     };
     
-    // For Firebase, include username if provided
-    if (provider === "firebase" && username) {
+    // For Firebase or Clerk, include username if provided
+    if ((provider === "firebase" || provider === "clerk") && username) {
       body.username = username;
-    } else if (provider !== "firebase") {
+    } else if (provider !== "firebase" && provider !== "clerk") {
       body.provider = provider;
     }
     

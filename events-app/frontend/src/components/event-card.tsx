@@ -84,9 +84,47 @@ const categoryEmojis: Record<string, string> = {
   Tech: "💻",
   Social: "🗣️",
   Outdoors: "🌿",
+  Film: "🎬",
+  Food: "🍽️",
   Miscellaneous: "📋",
   Other: "⭐",
 };
+
+// Category-based gradient backgrounds for placeholder images - more vibrant and modern
+const categoryGradients: Record<string, string> = {
+  Music: "from-rose-100 via-pink-100 to-orange-100",
+  "Arts & Theatre": "from-purple-100 via-violet-100 to-fuchsia-100",
+  Arts: "from-purple-100 via-violet-100 to-fuchsia-100",
+  Academic: "from-blue-100 via-indigo-100 to-cyan-100",
+  Sports: "from-green-100 via-emerald-100 to-teal-100",
+  Volunteering: "from-amber-100 via-yellow-100 to-orange-100",
+  Tech: "from-blue-100 via-sky-100 to-cyan-100",
+  Social: "from-amber-100 via-orange-100 to-rose-100",
+  Outdoors: "from-green-100 via-lime-100 to-emerald-100",
+  Film: "from-slate-100 via-gray-100 to-zinc-100",
+  Food: "from-orange-100 via-red-100 to-rose-100",
+  Miscellaneous: "from-gray-100 via-slate-100 to-zinc-100",
+  Other: "from-gray-100 via-slate-100 to-zinc-100",
+};
+
+// Get Unsplash image URL for category (free, no API key needed for basic usage)
+function getCategoryImageUrl(category: string): string | null {
+  const categoryMap: Record<string, string> = {
+    Music: "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=800&h=600&fit=crop&q=80",
+    "Arts & Theatre": "https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=800&h=600&fit=crop&q=80",
+    Arts: "https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=800&h=600&fit=crop&q=80",
+    Academic: "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?w=800&h=600&fit=crop&q=80",
+    Sports: "https://images.unsplash.com/photo-1579952363873-27f3bade9f55?w=800&h=600&fit=crop&q=80",
+    Volunteering: "https://images.unsplash.com/photo-1559027615-cd4628902d4a?w=800&h=600&fit=crop&q=80",
+    Tech: "https://images.unsplash.com/photo-1518770660439-4636190af475?w=800&h=600&fit=crop&q=80",
+    Social: "https://images.unsplash.com/photo-1511578314322-379afb476865?w=800&h=600&fit=crop&q=80",
+    Outdoors: "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&h=600&fit=crop&q=80",
+    Film: "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&h=600&fit=crop&q=80",
+    Food: "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=800&h=600&fit=crop&q=80",
+  };
+  
+  return categoryMap[category] || categoryMap["Social"];
+}
 
 const categoryColors: Record<string, string> = {
   Music: "bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20",
@@ -101,9 +139,113 @@ const categoryColors: Record<string, string> = {
   Social:
     "bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20",
   Outdoors: "bg-green-100 text-green-700 border-green-200",
+  Film: "bg-gray-100 text-gray-700 border-gray-200",
+  Food: "bg-orange-100 text-orange-700 border-orange-200",
   Miscellaneous: "bg-gray-100 text-gray-700 border-gray-200",
   Other: "bg-gray-100 text-gray-700 border-gray-200",
 };
+
+// Hash function to generate consistent colors based on event ID or venue name
+function hashToColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const hue = Math.abs(hash) % 360;
+  return `hsl(${hue}, 70%, 92%)`;
+}
+
+// Get category emoji
+function getCategoryEmoji(categories: string[]): string {
+  if (!categories || categories.length === 0) return "📍";
+  const category = categories[0];
+  return categoryEmojis[category] || categoryEmojis.Other;
+}
+
+// Get category gradient
+function getCategoryGradient(categories: string[]): string {
+  if (!categories || categories.length === 0) return categoryGradients.Other;
+  const category = categories[0];
+  return categoryGradients[category] || categoryGradients.Other;
+}
+
+// EventImage component with improved placeholder and category stock images
+function EventImage({ event }: { event: EventItem }) {
+  const icon = getCategoryEmoji(event.categories);
+  const gradient = getCategoryGradient(event.categories);
+  const categoryImageUrl = event.categories?.[0] ? getCategoryImageUrl(event.categories[0]) : null;
+  const [imageError, setImageError] = useState(false);
+  const [categoryImageError, setCategoryImageError] = useState(false);
+
+  // Priority: 1. Event thumbnail, 2. Category stock image, 3. Beautiful placeholder
+  if (event.thumbnailUrl && !imageError) {
+    return (
+      <Image
+        src={event.thumbnailUrl}
+        alt={`${event.title} event`}
+        fill
+        className="object-cover group-hover:scale-105 transition-transform duration-300"
+        onError={() => {
+          setImageError(true);
+        }}
+      />
+    );
+  }
+
+  // Try category stock image if event image failed or doesn't exist
+  if (categoryImageUrl && !categoryImageError) {
+    return (
+      <div className="relative w-full h-full">
+        <Image
+          src={categoryImageUrl}
+          alt={`${event.categories[0]} event`}
+          fill
+          className="object-cover group-hover:scale-105 transition-transform duration-300 opacity-90"
+          onError={() => {
+            setCategoryImageError(true);
+          }}
+        />
+        {/* Overlay to make text readable and add depth */}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/10" />
+      </div>
+    );
+  }
+
+  // Beautiful placeholder design - modern and intentional
+  return (
+    <div
+      className={`w-full h-full bg-gradient-to-br ${gradient} flex flex-col items-center justify-center relative overflow-hidden group-hover:scale-105 transition-transform duration-300`}
+      role="img"
+      aria-label={`${event.categories[0] || 'Event'} event category`}
+    >
+      {/* Decorative circles */}
+      <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-16 -mt-16 blur-2xl" />
+      <div className="absolute bottom-0 left-0 w-24 h-24 bg-white/10 rounded-full -ml-12 -mb-12 blur-xl" />
+      
+      {/* Main icon */}
+      <div className="relative z-10 flex flex-col items-center">
+        <span className="text-7xl md:text-8xl mb-2 drop-shadow-lg filter">{icon}</span>
+        {event.categories?.[0] && (
+          <span className="text-xs font-semibold text-gray-600 uppercase tracking-wider px-3 py-1 bg-white/60 backdrop-blur-sm rounded-full">
+            {event.categories[0]}
+          </span>
+        )}
+      </div>
+      
+      {/* Subtle geometric pattern */}
+      <div 
+        className="absolute inset-0 opacity-[0.03]" 
+        style={{
+          backgroundImage: `
+            linear-gradient(45deg, transparent 40%, rgba(0,0,0,0.1) 50%, transparent 60%),
+            linear-gradient(-45deg, transparent 40%, rgba(0,0,0,0.1) 50%, transparent 60%)
+          `,
+          backgroundSize: '40px 40px',
+        }} 
+      />
+    </div>
+  );
+}
 
 export function EventCard({
   event,
@@ -331,10 +473,6 @@ export function EventCard({
     return `${miles.toFixed(1)} mi`;
   };
 
-  const getCategoryEmoji = (categories: string[]) => {
-    return categoryEmojis[categories[0]] || "⭐";
-  };
-
   const getCategoryColor = (category: string) => {
     return categoryColors[category] || categoryColors.Other;
   };
@@ -347,22 +485,7 @@ export function EventCard({
       >
         {/* Image Area */}
         <div className="relative aspect-video overflow-hidden">
-          {event.thumbnailUrl ? (
-            <Image
-              src={event.thumbnailUrl}
-              alt={`${event.title} event`}
-              fill
-              className="object-cover group-hover:scale-105 transition-transform duration-300"
-            />
-          ) : (
-            <div
-              className="w-full h-full flex items-center justify-center text-6xl bg-gradient-to-br from-[var(--brand)]/20 to-[var(--accent)]/20"
-              role="img"
-              aria-label={`${event.categories[0]} event category`}
-            >
-              {getCategoryEmoji(event.categories)}
-            </div>
-          )}
+          <EventImage event={event} />
 
           {/* Date Badge */}
           <Badge

@@ -14,6 +14,20 @@ import os
 import httpx
 import traceback
 
+# Load environment variables from .env file
+try:
+    from dotenv import load_dotenv
+    # Load .env file from backend directory or parent directory
+    env_path = os.path.join(os.path.dirname(__file__), '.env')
+    if not os.path.exists(env_path):
+        # Try parent directory
+        env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
+    if os.path.exists(env_path):
+        load_dotenv(env_path)
+except ImportError:
+    # python-dotenv not installed, try to load from environment directly
+    pass
+
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -1833,7 +1847,7 @@ def update_profile_interests(
             rows = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
                 {"id": item.id},
-            ).all()  # Fetch all results immediately to avoid cursor closure issues
+            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
             if rows:
                 resolved_id = rows[0][0]
 
@@ -1843,7 +1857,7 @@ def update_profile_interests(
             rows = run_sql(
                 text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
                 {"slug": slug_value},
-            ).all()  # Fetch all results immediately to avoid cursor closure issues
+            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
             if rows:
                 resolved_id = rows[0][0]
 
@@ -1855,53 +1869,59 @@ def update_profile_interests(
         weight = max(0.0, min(1.0, item.weight))
         resolved.append((resolved_id, weight))
 
-    if replace:
-        # Replace mode: clear everything, then reinsert only >0 weights
-        run_sql(
-            text("""
-                set search_path=app,public;
-                DELETE FROM user_interests WHERE profile_id = :pid
-            """),
-            {"pid": effective_profile_id},
-        )
-        # Insert the current selection
-        for interest_id, weight in resolved:
-            if weight > 0.0:
-                run_sql(
+    # Use a transaction to ensure atomicity when updating multiple interests
+    try:
+        with engine.begin() as conn:
+            if replace:
+                # Replace mode: clear everything, then reinsert only >0 weights
+                conn.execute(
                     text("""
                         set search_path=app,public;
-                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-                        ON CONFLICT (profile_id, interest_id)
-                        DO UPDATE SET weight = EXCLUDED.weight
+                        DELETE FROM user_interests WHERE profile_id = :pid
                     """),
-                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                    {"pid": effective_profile_id},
                 )
-    else:
-        # Incremental mode: upsert positives, delete zeros
-        for interest_id, weight in resolved:
-            if weight <= 0.0:
-                run_sql(
-                    text("""
-                        set search_path=app,public;
-                        DELETE FROM user_interests
-                        WHERE profile_id = :pid AND interest_id = :iid
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id},
-                )
+                # Insert the current selection
+                for interest_id, weight in resolved:
+                    if weight > 0.0:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                                VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                                ON CONFLICT (profile_id, interest_id)
+                                DO UPDATE SET weight = EXCLUDED.weight
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                        )
             else:
-                run_sql(
-                    text("""
-                        set search_path=app,public;
-                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-                        ON CONFLICT (profile_id, interest_id)
-                        DO UPDATE SET weight = EXCLUDED.weight
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
-                )
-
-    return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
+                # Incremental mode: upsert positives, delete zeros
+                for interest_id, weight in resolved:
+                    if weight <= 0.0:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                DELETE FROM user_interests
+                                WHERE profile_id = :pid AND interest_id = :iid
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id},
+                        )
+                    else:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                                VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                                ON CONFLICT (profile_id, interest_id)
+                                DO UPDATE SET weight = EXCLUDED.weight
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                        )
+        
+        return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
+    except Exception as e:
+        logger.error(f"Error updating profile interests: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to update interests: {str(e)}")
 
 
 @app.get("/profiles/{profile_id}/interests", response_model=UserInterestsResponse, tags=["Profiles", "Interests"])
@@ -1918,19 +1938,20 @@ def get_profile_interests(
         header_profile_id = _validate_profile_id_header(x_profile_id)
         effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-        # Check if profile exists first
+        # Check if profile exists
         profile_check = run_sql(
             text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
             {"pid": effective_profile_id},
-        ).first()
+        ).fetchone()
         
         if not profile_check:
-            logger.warning(f"Profile {effective_profile_id} not found when fetching interests")
-            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+            # Profile doesn't exist yet, return empty interests (not an error)
+            logger.info(f"Profile {effective_profile_id} not found, returning empty interests")
+            return UserInterestsResponse(interests=[])
 
-        # Fetch all data within the transaction to avoid cursor closure issues
-        with engine.begin() as conn:
-            result = conn.execution_options(stream_results=False).execute(
+        # Use a connection context to ensure proper result handling
+        with engine.connect() as conn:
+            rows = list(conn.execute(
                 text(
                     """
                     set search_path=app,public;
@@ -1942,20 +1963,17 @@ def get_profile_interests(
                     """
                 ),
                 {"pid": effective_profile_id},
-            )
-            # Fetch all rows while connection is still open
-            all_rows = result.fetchall()
-            rows = [dict(row._mapping) for row in all_rows]
+            ).mappings().all())
 
-        interests = [
-            UserInterestOut(
-                id=r["id"],
-                slug=r["slug"] or "",
-                name=r["name"],
-                weight=float(r["weight"]),
-            )
-            for r in rows
-        ]
+            interests = [
+                UserInterestOut(
+                    id=str(r["id"]),
+                    slug=r["slug"] or "",
+                    name=r["name"],
+                    weight=float(r["weight"]),
+                )
+                for r in rows
+            ]
         return UserInterestsResponse(interests=interests)
     except HTTPException:
         # Re-raise HTTP exceptions (like 404) as-is
@@ -2569,97 +2587,103 @@ def get_user_activity(
     - Events they're attending
     - Events they've attended
     """
-    header_profile_id = _validate_profile_id_header(x_profile_id)
-    effective_profile_id = header_profile_id if header_profile_id else profile_id
-    
-    now = datetime.now(timezone.utc)
-    
-    # Use a single connection context for all queries
-    with engine.connect() as conn:
-        # Verify profile exists
-        profile_check = conn.execute(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": effective_profile_id},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    try:
+        header_profile_id = _validate_profile_id_header(x_profile_id)
+        effective_profile_id = header_profile_id if header_profile_id else profile_id
         
-        # Get bookmarked events
-        bookmarked_events = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                       c.name AS category, e.venue_name, e.city, e.state,
-                       e.provider, e.organizer_name, e.group_type, e.noise_level,
-                       b.created_at AS bookmarked_at
-                FROM bookmarks b
-                JOIN events e ON e.id = b.event_id
-                LEFT JOIN categories c ON c.id = e.category_id
-                WHERE b.profile_id = :pid
-                ORDER BY b.created_at DESC
-            """),
-            {"pid": effective_profile_id},
-        ).mappings().all()
+        now = datetime.now(timezone.utc)
         
-        # Get interested events (status = 'interested')
-        interested_events = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                       c.name AS category, e.venue_name, e.city, e.state,
-                       e.provider, e.organizer_name, e.group_type, e.noise_level,
-                       a.status, a.created_at AS marked_at
-                FROM attendance a
-                JOIN events e ON e.id = a.event_id
-                LEFT JOIN categories c ON c.id = e.category_id
-                WHERE a.profile_id = :pid AND a.status = 'interested'
-                ORDER BY e.start_at ASC
-            """),
-            {"pid": effective_profile_id},
-        ).mappings().all()
-        
-        # Get attending events (status = 'attending', future events)
-        attending_events = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                       c.name AS category, e.venue_name, e.city, e.state,
-                       e.provider, e.organizer_name, e.group_type, e.noise_level,
-                       a.status, a.created_at AS marked_at
-                FROM attendance a
-                JOIN events e ON e.id = a.event_id
-                LEFT JOIN categories c ON c.id = e.category_id
-                WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
-                ORDER BY e.start_at ASC
-            """),
-            {"pid": effective_profile_id, "now": now},
-        ).mappings().all()
-        
-        # Get attended events (status = 'attended' or past events with status = 'attending')
-        attended_events = conn.execute(
-            text("""
-                set search_path=app,public;
-                SELECT e.id, e.title, e.start_at, e.end_at, e.url,
-                       c.name AS category, e.venue_name, e.city, e.state,
-                       e.provider, e.organizer_name, e.group_type, e.noise_level,
-                       a.status, a.created_at AS marked_at
-                FROM attendance a
-                JOIN events e ON e.id = a.event_id
-                LEFT JOIN categories c ON c.id = e.category_id
-                WHERE a.profile_id = :pid 
-                  AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
-                ORDER BY e.start_at DESC
-            """),
-            {"pid": effective_profile_id, "now": now},
-        ).mappings().all()
-        
-        return {
-            "profile_id": str(effective_profile_id),
-            "bookmarked": [dict(r) for r in bookmarked_events],
-            "interested": [dict(r) for r in interested_events],
-            "attending": [dict(r) for r in attending_events],
-            "attended": [dict(r) for r in attended_events],
-        }
+        # Use a single connection context for all queries
+        with engine.connect() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": effective_profile_id},
+            ).fetchone()
+            if not profile_check:
+                raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+            
+            # Get bookmarked events
+            bookmarked_events = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                           c.name AS category, e.venue_name, e.city, e.state,
+                           e.provider, e.organizer_name, e.group_type, e.noise_level,
+                           b.created_at AS bookmarked_at
+                    FROM bookmarks b
+                    JOIN events e ON e.id = b.event_id
+                    LEFT JOIN categories c ON c.id = e.category_id
+                    WHERE b.profile_id = :pid
+                    ORDER BY b.created_at DESC
+                """),
+                {"pid": effective_profile_id},
+            ).mappings().all()
+            
+            # Get interested events (status = 'interested')
+            interested_events = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                           c.name AS category, e.venue_name, e.city, e.state,
+                           e.provider, e.organizer_name, e.group_type, e.noise_level,
+                           a.status, a.created_at AS marked_at
+                    FROM attendance a
+                    JOIN events e ON e.id = a.event_id
+                    LEFT JOIN categories c ON c.id = e.category_id
+                    WHERE a.profile_id = :pid AND a.status = 'interested'
+                    ORDER BY e.start_at ASC
+                """),
+                {"pid": effective_profile_id},
+            ).mappings().all()
+            
+            # Get attending events (status = 'attending', future events)
+            attending_events = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                           c.name AS category, e.venue_name, e.city, e.state,
+                           e.provider, e.organizer_name, e.group_type, e.noise_level,
+                           a.status, a.created_at AS marked_at
+                    FROM attendance a
+                    JOIN events e ON e.id = a.event_id
+                    LEFT JOIN categories c ON c.id = e.category_id
+                    WHERE a.profile_id = :pid AND a.status = 'attending' AND e.start_at > :now
+                    ORDER BY e.start_at ASC
+                """),
+                {"pid": effective_profile_id, "now": now},
+            ).mappings().all()
+            
+            # Get attended events (status = 'attended' or past events with status = 'attending')
+            attended_events = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT e.id, e.title, e.start_at, e.end_at, e.url,
+                           c.name AS category, e.venue_name, e.city, e.state,
+                           e.provider, e.organizer_name, e.group_type, e.noise_level,
+                           a.status, a.created_at AS marked_at
+                    FROM attendance a
+                    JOIN events e ON e.id = a.event_id
+                    LEFT JOIN categories c ON c.id = e.category_id
+                    WHERE a.profile_id = :pid 
+                      AND (a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now))
+                    ORDER BY e.start_at DESC
+                """),
+                {"pid": effective_profile_id, "now": now},
+            ).mappings().all()
+            
+            return {
+                "profile_id": str(effective_profile_id),
+                "bookmarked": [dict(r) for r in bookmarked_events],
+                "interested": [dict(r) for r in interested_events],
+                "attending": [dict(r) for r in attending_events],
+                "attended": [dict(r) for r in attended_events],
+            }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error fetching user activity: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get user activity: {str(e)}")
 
 
 @app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
@@ -3237,10 +3261,16 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
+        # Convert profile_id string to UUID
+        try:
+            profile_uuid = UUID(feedback_data.profile_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
+        
         # Verify profile exists
         profile_check = run_sql(
             text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": feedback_data.profile_id},
+            {"pid": profile_uuid},
         ).fetchone()
         if not profile_check:
             raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
@@ -3269,7 +3299,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
             """),
             {
-                "pid": feedback_data.profile_id,
+                "pid": profile_uuid,
                 "eid": feedback_data.event_id,
                 "rating": feedback_data.rating,
                 "review_text": feedback_data.review_text,
@@ -3282,13 +3312,13 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
 
         try:
             process_feedback_learning(
-                profile_id=feedback_data.profile_id,
+                profile_id=profile_uuid,
                 event_id=feedback_data.event_id,
                 rating=feedback_data.rating
             )
         except Exception as e:
             # Log the error but don't fail the feedback submission
-            print(f"Warning: Learning update failed: {e}")
+            logger.warning(f"Learning update failed: {e}")
 
         return FeedbackResponse(
             id=result[0],
@@ -3530,6 +3560,99 @@ def explain_query(sql: str = Query(..., description="SELECT query to explain (re
 # ========================================
 # OAUTH AUTHENTICATION ENDPOINTS
 # ========================================
+
+async def verify_clerk_token(token: str) -> Dict[str, Any]:
+    """
+    Verify Clerk JWT token and return user info.
+    Decodes the JWT to get user ID, then fetches user details from Clerk API.
+    """
+    try:
+        clerk_secret_key = os.getenv("CLERK_SECRET_KEY")
+        
+        if not clerk_secret_key:
+            raise HTTPException(status_code=500, detail="Clerk secret key not configured")
+        
+        # Decode JWT to get user ID
+        import base64
+        import json
+        
+        try:
+            # Decode JWT (format: header.payload.signature)
+            parts = token.split('.')
+            if len(parts) != 3:
+                raise HTTPException(status_code=401, detail="Invalid Clerk token format")
+            
+            # Decode payload (base64url)
+            payload = parts[1]
+            # Add padding if needed
+            padding = len(payload) % 4
+            if padding:
+                payload += '=' * (4 - padding)
+            
+            decoded_payload = base64.urlsafe_b64decode(payload)
+            token_data = json.loads(decoded_payload)
+            
+            user_id = token_data.get("sub") or token_data.get("userId")
+            
+            if not user_id:
+                raise HTTPException(status_code=401, detail="Invalid Clerk token: missing user ID")
+            
+            # Fetch user details from Clerk API
+            async with httpx.AsyncClient() as client:
+                user_response = await client.get(
+                    f"https://api.clerk.com/v1/users/{user_id}",
+                    headers={
+                        "Authorization": f"Bearer {clerk_secret_key}",
+                    },
+                    timeout=10.0
+                )
+                user_response.raise_for_status()
+                user_data = user_response.json()
+                
+                # Extract email (primary email address)
+                primary_email = None
+                if user_data.get("email_addresses"):
+                    for email_obj in user_data["email_addresses"]:
+                        if email_obj.get("id") == user_data.get("primary_email_address_id"):
+                            primary_email = email_obj.get("email_address")
+                            break
+                    if not primary_email and user_data["email_addresses"]:
+                        primary_email = user_data["email_addresses"][0].get("email_address")
+                
+                if not primary_email:
+                    raise HTTPException(status_code=401, detail="No email address found for Clerk user")
+                
+                # Extract name
+                first_name = user_data.get("first_name")
+                last_name = user_data.get("last_name")
+                username = user_data.get("username")
+                
+                # Extract image URL
+                image_url = user_data.get("image_url")
+                
+                return {
+                    "provider_id": user_id,
+                    "email": primary_email,
+                    "email_verified": True,  # Clerk verifies emails
+                    "name": f"{first_name or ''} {last_name or ''}".strip() or username or primary_email.split('@')[0],
+                    "given_name": first_name,
+                    "family_name": last_name,
+                    "picture": image_url,
+                    "username": username,
+                }
+        except (json.JSONDecodeError, ValueError, KeyError) as e:
+            logger.error(f"Error decoding Clerk token: {str(e)}")
+            raise HTTPException(status_code=401, detail="Invalid Clerk token format")
+                
+    except HTTPException:
+        raise
+    except httpx.HTTPError as e:
+        logger.error(f"Clerk token verification failed: {str(e)}")
+        raise HTTPException(status_code=401, detail="Failed to verify Clerk token")
+    except Exception as e:
+        logger.error(f"Clerk token verification error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error verifying Clerk token")
+
 
 async def verify_firebase_token(token: str) -> Dict[str, Any]:
     """
@@ -3778,6 +3901,12 @@ class FirebaseAuthRequest(BaseModel):
     username: Optional[str] = Field(None, max_length=50, description="Optional username for new accounts")
 
 
+class ClerkAuthRequest(BaseModel):
+    """Request body for Clerk authentication with optional username"""
+    token: str = Field(..., description="Clerk JWT token")
+    username: Optional[str] = Field(None, max_length=50, description="Optional username for new accounts")
+
+
 @app.post("/auth/firebase", response_model=OAuthAuthResponse, tags=["Authentication"])
 async def authenticate_firebase(request: FirebaseAuthRequest):
     """
@@ -3947,6 +4076,192 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
     except Exception as e:
         logger.error(f"Firebase authentication error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to authenticate with Firebase: {str(e)}")
+
+
+@app.post("/auth/clerk", response_model=OAuthAuthResponse, tags=["Authentication"])
+async def authenticate_clerk(request: ClerkAuthRequest):
+    """
+    Authenticate user with Clerk.
+    
+    Verifies the Clerk JWT token and creates/links a user profile.
+    Supports optional username parameter for new account creation.
+    """
+    try:
+        # Verify Clerk JWT token
+        user_info = await verify_clerk_token(request.token)
+        
+        email = user_info["email"]
+        provider_id = user_info["provider_id"]  # Clerk user ID
+        provider = "clerk"
+        
+        # Use a single connection context for all queries to avoid cursor closure issues
+        with engine.connect() as conn:
+            # Check if profile exists with this Clerk user ID or email
+            existing_profile_result = conn.execute(
+                text("""
+                    SET search_path = app, public;
+                    SELECT id, username, email, first_name, last_name, avatar_url, provider, provider_id
+                    FROM profiles
+                    WHERE provider_id = :provider_id OR email = :email
+                    ORDER BY CASE WHEN provider_id = :provider_id THEN 0 ELSE 1 END
+                    LIMIT 1
+                """),
+                {"provider_id": provider_id, "email": email}
+            )
+            existing_profile_row = existing_profile_result.fetchone()
+            existing_profile = dict(existing_profile_row._mapping) if existing_profile_row else None
+            
+            if existing_profile:
+                # Update provider_id if not set
+                if not existing_profile.get("provider_id"):
+                    conn.execute(
+                        text("""
+                            SET search_path = app, public;
+                            UPDATE profiles
+                            SET provider = :provider, provider_id = :provider_id,
+                                updated_at = NOW()
+                            WHERE id = :id
+                        """),
+                        {
+                            "id": existing_profile["id"],
+                            "provider": provider,
+                            "provider_id": provider_id
+                        }
+                    )
+                    conn.commit()
+                
+                # Update username if provided and different
+                username_to_use = request.username or user_info.get("username")
+                if username_to_use and username_to_use != existing_profile.get("username"):
+                    # Check if new username is available
+                    username_check_result = conn.execute(
+                        text("SELECT id FROM profiles WHERE username = :username AND id != :id"),
+                        {"username": username_to_use, "id": existing_profile["id"]}
+                    )
+                    username_check = username_check_result.fetchone()
+                    
+                    if not username_check:
+                        conn.execute(
+                            text("""
+                                SET search_path = app, public;
+                                UPDATE profiles
+                                SET username = :username, updated_at = NOW()
+                                WHERE id = :id
+                            """),
+                            {"id": existing_profile["id"], "username": username_to_use}
+                        )
+                        conn.commit()
+                        # Reload profile to get updated username
+                        updated_profile_result = conn.execute(
+                            text("""
+                                SET search_path = app, public;
+                                SELECT id, username, email, first_name, last_name, avatar_url
+                                FROM profiles WHERE id = :id
+                            """),
+                            {"id": existing_profile["id"]}
+                        )
+                        updated_row = updated_profile_result.fetchone()
+                        if updated_row:
+                            existing_profile = dict(updated_row._mapping)
+                
+                return OAuthAuthResponse(
+                    profile_id=existing_profile["id"],
+                    username=existing_profile["username"],
+                    email=existing_profile["email"],
+                    first_name=existing_profile.get("first_name"),
+                    last_name=existing_profile.get("last_name"),
+                    avatar_url=existing_profile.get("avatar_url"),
+                    is_new_user=False
+                )
+            
+            # New user - create profile
+            profile_id = uuid4()
+            
+            # Use provided username, Clerk username, or generate from email
+            username_to_use = request.username or user_info.get("username")
+            if username_to_use:
+                username = username_to_use
+                # Ensure username is unique
+                counter = 1
+                username_base = username
+                while True:
+                    check_result = conn.execute(
+                        text("SELECT id FROM profiles WHERE username = :username"),
+                        {"username": username}
+                    )
+                    check_row = check_result.fetchone()
+                    if not check_row:
+                        break
+                    username = f"{username_base}{counter}"
+                    counter += 1
+            else:
+                # Generate username from email
+                username_base = email.split('@')[0].replace('.', '_').replace('-', '_')[:50]
+                username = username_base
+                # Ensure username is unique
+                counter = 1
+                while True:
+                    check_result = conn.execute(
+                        text("SELECT id FROM profiles WHERE username = :username"),
+                        {"username": username}
+                    )
+                    check_row = check_result.fetchone()
+                    if not check_row:
+                        break
+                    username = f"{username_base}{counter}"
+                    counter += 1
+            
+            # Create profile
+            conn.execute(
+                text("""
+                    SET search_path = app, public;
+                    INSERT INTO profiles (id, user_id, username, email, provider, provider_id, 
+                                        first_name, last_name, avatar_url, created_at, updated_at)
+                    VALUES (:id, :user_id, :username, :email, :provider, :provider_id,
+                            :first_name, :last_name, :avatar_url, NOW(), NOW())
+                """),
+                {
+                    "id": profile_id,
+                    "user_id": str(uuid4()),
+                    "username": username,
+                    "email": email,
+                    "provider": provider,
+                    "provider_id": provider_id,
+                    "first_name": user_info.get("given_name"),
+                    "last_name": user_info.get("family_name"),
+                    "avatar_url": user_info.get("picture")
+                }
+            )
+            conn.commit()
+            
+            # Initialize bandit state
+            dim = feature_dim()
+            identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+            zero_vector = [0.0] * dim
+            
+            conn.execute(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                    VALUES (:profile_id, :dim, :a, :b, now())
+                    ON CONFLICT (profile_id) DO NOTHING
+                """),
+                {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+            )
+            conn.commit()
+            
+            return OAuthAuthResponse(
+                profile_id=profile_id,
+                username=username,
+                email=email,
+                first_name=user_info.get("given_name"),
+                last_name=user_info.get("family_name"),
+                avatar_url=user_info.get("picture"),
+                is_new_user=True
+            )
+    except Exception as e:
+        logger.error(f"Clerk authentication error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to authenticate with Clerk: {str(e)}")
 
 
 @app.post("/auth/google", response_model=OAuthAuthResponse, tags=["Authentication"])

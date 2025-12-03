@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
@@ -18,15 +18,23 @@ import {
 import { Menu, Search, User, LogOut, LogIn, Calendar, Bookmark, Users, Clock } from 'lucide-react';
 import { useSearch } from '@/contexts/search-context';
 import { useProfile } from '@/contexts/profile-context';
+import { useUser, useClerk } from '@clerk/nextjs';
 
 export function SiteHeader() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { search, setSearch } = useSearch();
   const { profileId, profile, initializeProfile, clearProfile } = useProfile();
+  const { user, isLoaded: isUserLoaded } = useUser();
+  const { signOut } = useClerk();
   const router = useRouter();
+  const pathname = usePathname();
+  
+  // Hide search bar on login and signup pages
+  const isAuthPage = pathname.startsWith('/login') || pathname.startsWith('/signup');
 
   const getInitials = () => {
-    if (!profile) return null;
+    // Only show initials if user is authenticated AND profile is loaded
+    if (!profileId || !profile) return null;
     
     // Try to get initials from first_name and last_name
     if (profile.first_name && profile.last_name) {
@@ -48,11 +56,10 @@ export function SiteHeader() {
 
   const handleLogout = async () => {
     try {
-      // Sign out from Firebase
-      const { signOutUser } = await import('@/lib/firebase-auth-email');
-      await signOutUser();
+      // Sign out from Clerk
+      await signOut();
     } catch (err) {
-      console.error('Error signing out from Firebase:', err);
+      console.error('Error signing out from Clerk:', err);
     }
     
     // Clear profile from context
@@ -79,22 +86,24 @@ export function SiteHeader() {
             </span>
           </div>
 
-          {/* Desktop Search */}
-          <div className="hidden md:flex flex-1 max-w-md mx-8">
-            <div className="relative w-full">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
-              <Input
-                placeholder="Search events, venues, vibes…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-10 bg-white/50 border-border/50 focus:bg-white focus:border-[var(--brand)] focus:ring-1 focus:ring-[var(--brand)]"
-              />
+          {/* Desktop Search - Hidden on auth pages */}
+          {!isAuthPage && (
+            <div className="hidden md:flex flex-1 max-w-md mx-8">
+              <div className="relative w-full">
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                <Input
+                  placeholder="Search events, venues, vibes…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="pl-10 bg-white/50 border-border/50 focus:bg-white focus:border-[var(--brand)] focus:ring-1 focus:ring-[var(--brand)]"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Desktop Actions */}
           <div className="hidden md:flex items-center space-x-4">
-            {!profileId && (
+            {!profileId && !(isUserLoaded && user) && (
               <Button variant="ghost" className="text-[var(--fg)] hover:bg-[var(--brand)]/10" asChild>
                 <Link href="/signup">Create account</Link>
               </Button>
@@ -104,7 +113,7 @@ export function SiteHeader() {
                 <button className="outline-none focus:outline-none">
                   <Avatar className="h-8 w-8 cursor-pointer hover:ring-2 hover:ring-[var(--brand)] transition-all">
                     <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
-                      {profileId && getInitials() ? (
+                      {(profileId || (isUserLoaded && user)) && getInitials() ? (
                         getInitials()
                       ) : (
                         <User className="h-4 w-4" />
@@ -116,7 +125,7 @@ export function SiteHeader() {
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuLabel>My Account</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                {profileId ? (
+                {(profileId || (isUserLoaded && user)) ? (
                   <>
                     <DropdownMenuItem asChild>
                       <Link href="/profile/collections" className="flex items-center cursor-pointer">
@@ -169,25 +178,27 @@ export function SiteHeader() {
               </SheetTrigger>
               <SheetContent side="right" className="w-80">
                 <div className="flex flex-col space-y-6 mt-6">
-                  {/* Mobile Search */}
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
-                    <Input
-                      placeholder="Search events, venues, vibes…"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      className="pl-10"
-                    />
-                  </div>
+                  {/* Mobile Search - Hidden on auth pages */}
+                  {!isAuthPage && (
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+                      <Input
+                        placeholder="Search events, venues, vibes…"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        className="pl-10"
+                      />
+                    </div>
+                  )}
 
                   {/* Mobile Actions */}
                   <div className="flex flex-col space-y-3">
-                    {!profileId && (
+                    {!profileId && !(isUserLoaded && user) && (
                       <Button variant="ghost" className="justify-start" asChild>
                         <Link href="/signup">Create account</Link>
                       </Button>
                     )}
-                    {profileId ? (
+                    {(profileId || (isUserLoaded && user)) ? (
                       <>
                         <Link href="/profile/collections" className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm">
                           <Bookmark className="mr-2 h-4 w-4" />
