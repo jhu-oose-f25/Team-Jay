@@ -3893,6 +3893,18 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
+<<<<<<< HEAD
+        # Convert profile_id to UUID (if it's a string)
+        if isinstance(feedback_data.profile_id, UUID):
+            profile_uuid = feedback_data.profile_id
+        else:
+            try:
+                profile_uuid = UUID(feedback_data.profile_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
+        
+        # Use engine.begin() to manage transaction properly
+=======
         # Convert profile_id to UUID if necessary (Pydantic already validates, but keep defensive)
         raw_profile_id = feedback_data.profile_id
         try:
@@ -3900,6 +3912,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {raw_profile_id}")
         
+>>>>>>> f72c56bbf9d7d8be10251f81e57f5bc294500317
         with engine.begin() as conn:
             # Verify profile exists
             profile_check = conn.execute(
@@ -3941,9 +3954,10 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 },
             ).fetchone()
 
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to create/update feedback")
+            if not result:
+                raise HTTPException(status_code=500, detail="Failed to create/update feedback")
 
+        # Trigger learning updates (log errors but don't fail the request)
         try:
             process_feedback_learning(
                 profile_id=profile_uuid,
@@ -3951,12 +3965,18 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 rating=feedback_data.rating
             )
         except Exception as e:
-            # Log the error but don't fail the feedback submission
-            logger.warning(f"Learning update failed: {e}")
+            # Log the error with full traceback but don't fail the feedback submission
+            import traceback
+            logger.error(f"Learning update failed for profile {profile_uuid}, event {feedback_data.event_id}: {e}\n{traceback.format_exc()}")
 
         return FeedbackResponse(
+<<<<<<< HEAD
+            id=str(result[0]),
+            profile_id=str(result[1]),
+=======
             id=result[0],
             profile_id=result[1],
+>>>>>>> f72c56bbf9d7d8be10251f81e57f5bc294500317
             event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
@@ -3968,6 +3988,8 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     except HTTPException:
         raise
     except Exception as e:
+        import traceback
+        logger.error(f"Feedback endpoint error: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Failed to process feedback: {str(e)}")
 
 
@@ -4014,8 +4036,8 @@ def get_feedback(
 
         items = [
             FeedbackItem(
-                id=r["id"],
-                event_id=r["event_id"],
+                id=str(r["id"]),
+                event_id=str(r["event_id"]),
                 event_title=r["event_title"],
                 rating=r["rating"],
                 review_text=r["review_text"],
