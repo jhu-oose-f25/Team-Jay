@@ -3143,6 +3143,320 @@ def get_user_reminders(
     ]
 
 
+@app.get("/events/batch", response_model=List[EventOut], tags=["Events"])
+def get_events_batch(
+    event_ids: str = Query(..., description="Comma-separated list of event IDs"),
+):
+    """Get multiple events by their IDs (for reminder checking)"""
+    try:
+        # Parse event IDs
+        if not event_ids or not event_ids.strip():
+            return []
+        
+        id_list = [eid.strip() for eid in event_ids.split(',') if eid.strip()]
+        if not id_list:
+            return []
+        
+        # Limit to prevent SQL injection and performance issues
+        if len(id_list) > 100:
+            raise HTTPException(status_code=400, detail="Too many event IDs (max 100)")
+        
+        # Build query with IN clause
+        # Use engine.begin() to ensure proper transaction handling and connection management
+        with engine.begin() as conn:
+            # Use IN clause with tuple for better compatibility
+            # Convert UUID strings to proper format
+            placeholders = ','.join([f':id{i}' for i in range(len(id_list))])
+            params = {f'id{i}': eid for i, eid in enumerate(id_list)}
+            
+            try:
+                # Fetch all results immediately while connection is open
+                result = conn.execution_options(stream_results=False).execute(
+                    text(f"""
+                        set search_path=app,public;
+                        SELECT e.id, e.title, e.description, e.start_at, e.end_at, e.url,
+                               c.name AS category, e.venue_name, e.city, e.state,
+                               e.provider, e.organizer_name, e.group_type, e.noise_level,
+                               e.street, e.postal_code, e.lat, e.lon
+                        FROM events e
+                        LEFT JOIN categories c ON c.id = e.category_id
+                        WHERE e.id::text IN ({placeholders})
+                        ORDER BY e.start_at ASC
+                    """),
+                    params,
+                )
+                # Fetch all rows immediately to avoid cursor closure issues
+                all_rows = result.fetchall()
+                # Convert to list of dicts while connection is still open
+                result_list = [dict(row._mapping) for row in all_rows]
+            except Exception as sql_error:
+                logger.error(f"SQL error in get_events_batch: {str(sql_error)}", exc_info=True)
+                raise HTTPException(status_code=500, detail=f"Database error: {str(sql_error)}")
+            
+            events = []
+            for r in result_list:
+                # Build formatted address if available
+                formatted_address = None
+                if r.get("street") or r.get("city"):
+                    parts = []
+                    if r.get("street"):
+                        parts.append(r["street"])
+                    if r.get("city"):
+                        parts.append(r["city"])
+                    if r.get("state"):
+                        parts.append(r["state"])
+                    if r.get("postal_code"):
+                        parts.append(r["postal_code"])
+                    formatted_address = ", ".join(parts)
+                
+                events.append(EventOut(
+                    id=str(r["id"]),
+                    title=r["title"],
+                    description=r.get("description"),
+                    start_at=r["start_at"],
+                    end_at=r.get("end_at"),
+                    url=r.get("url"),
+                    category=r.get("category"),
+                    venue_name=r.get("venue_name"),
+                    city=r.get("city"),
+                    state=r.get("state"),
+                    provider=r.get("provider"),
+                    organizer_name=r.get("organizer_name"),
+                    distance_mi=None,
+                    score=0.0,
+                    explanations=None,
+                    street=r.get("street"),
+                    postal_code=r.get("postal_code"),
+                    formatted_address=formatted_address,
+                    lat=float(r["lat"]) if r.get("lat") else None,
+                    lon=float(r["lon"]) if r.get("lon") else None,
+                ))
+            
+            return events
+    except Exception as e:
+        logger.error(f"Error fetching events batch: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch events: {str(e)}")
+
+
+@app.post("/profiles/{profile_id}/reminders/{event_id}/notify", status_code=200, tags=["Profiles", "Reminders"])
+def send_reminder_notification(
+    profile_id: UUID,
+    event_id: str,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Send reminder notification (email + mark as notified)"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    try:
+        # Get reminder
+        reminder = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT r.id, r.profile_id, r.event_id, r.reminder_minutes, r.notified
+                FROM reminders r
+                WHERE r.profile_id = :pid AND r.event_id::text = :eid
+            """),
+            {"pid": effective_profile_id, "eid": event_id},
+        ).mappings().first()
+        
+        if not reminder:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        
+        # Get event details
+        event = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.description, e.start_at, e.end_at, e.url,
+                       e.venue_name, e.city, e.state, e.organizer_name
+                FROM events e
+                WHERE e.id::text = :eid
+            """),
+            {"eid": event_id},
+        ).mappings().first()
+        
+        if not event:
+            raise HTTPException(status_code=404, detail="Event not found")
+        
+        # Get user profile for email
+        profile = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT id, email, username, first_name, last_name
+                FROM profiles
+                WHERE id = :pid
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().first()
+        
+        if not profile:
+            raise HTTPException(status_code=404, detail="Profile not found")
+        
+        # Send email notification
+        user_email = profile.get("email")
+        email_sent = False
+        if user_email:
+            try:
+                send_reminder_email(
+                    to_email=user_email,
+                    user_name=profile.get("first_name") or profile.get("username") or "User",
+                    event_title=event["title"],
+                    event_start=event["start_at"],
+                    event_venue=event.get("venue_name") or event.get("city") or "TBD",
+                    event_url=event.get("url"),
+                    reminder_minutes=reminder["reminder_minutes"],
+                )
+                email_sent = True
+                logger.info(f"Reminder email sent to {user_email} for event {event_id}")
+            except Exception as email_error:
+                logger.error(f"Failed to send reminder email: {str(email_error)}", exc_info=True)
+                # Don't fail the request if email fails, still mark as notified
+        
+        # Mark reminder as notified
+        run_sql(
+            text("""
+                set search_path=app,public;
+                UPDATE reminders
+                SET notified = true, updated_at = now()
+                WHERE id = :rid
+            """),
+            {"rid": reminder["id"]},
+        )
+        
+        return {
+            "message": "Reminder notification sent",
+            "email_sent": email_sent,
+            "profile_id": str(effective_profile_id),
+            "event_id": event_id,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error sending reminder notification: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to send reminder notification: {str(e)}")
+
+
+def send_reminder_email(
+    to_email: str,
+    user_name: str,
+    event_title: str,
+    event_start: datetime,
+    event_venue: str,
+    event_url: Optional[str],
+    reminder_minutes: int,
+):
+    """Send reminder email using SMTP"""
+    import smtplib
+    from email.mime.text import MIMEText
+    from email.mime.multipart import MIMEMultipart
+    
+    # Get email configuration from environment
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+    smtp_from = os.getenv("SMTP_FROM", smtp_user)
+    
+    if not smtp_user or not smtp_password:
+        logger.warning("SMTP not configured, skipping email send")
+        return
+    
+    # Format event start time
+    if event_start.tzinfo is None:
+        event_start = event_start.replace(tzinfo=timezone.utc)
+    event_time_str = event_start.strftime("%A, %B %d, %Y at %I:%M %p")
+    
+    # Format reminder time
+    if reminder_minutes < 60:
+        reminder_str = f"{reminder_minutes} minutes"
+    else:
+        hours = reminder_minutes // 60
+        reminder_str = f"{hours} hour{'s' if hours > 1 else ''}"
+    
+    # Create email
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = f"🔔 Event Reminder: {event_title}"
+    msg['From'] = smtp_from
+    msg['To'] = to_email
+    
+    # Email body
+    text_content = f"""
+Hi {user_name},
+
+This is a reminder that "{event_title}" starts in {reminder_str}.
+
+Event Details:
+- Title: {event_title}
+- Start Time: {event_time_str}
+- Location: {event_venue}
+"""
+    if event_url:
+        text_content += f"- More Info: {event_url}\n"
+    
+    text_content += "\nDon't miss out!\n\n- Baltimore Buzz"
+    
+    html_content = f"""
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; }}
+        .container {{ max-width: 600px; margin: 0 auto; padding: 20px; }}
+        .header {{ background-color: #FFD700; padding: 20px; text-align: center; border-radius: 5px 5px 0 0; }}
+        .content {{ background-color: #f9f9f9; padding: 20px; border-radius: 0 0 5px 5px; }}
+        .event-title {{ font-size: 24px; font-weight: bold; color: #2c3e50; margin: 20px 0; }}
+        .event-details {{ background-color: white; padding: 15px; border-radius: 5px; margin: 15px 0; }}
+        .event-detail {{ margin: 10px 0; }}
+        .button {{ display: inline-block; padding: 12px 24px; background-color: #FFD700; color: #333; text-decoration: none; border-radius: 5px; font-weight: bold; margin-top: 15px; }}
+        .footer {{ text-align: center; margin-top: 20px; color: #666; font-size: 12px; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔔 Event Reminder</h1>
+        </div>
+        <div class="content">
+            <p>Hi {user_name},</p>
+            <p>This is a reminder that <strong>"{event_title}"</strong> starts in <strong>{reminder_str}</strong>.</p>
+            
+            <div class="event-details">
+                <div class="event-title">{event_title}</div>
+                <div class="event-detail"><strong>Start Time:</strong> {event_time_str}</div>
+                <div class="event-detail"><strong>Location:</strong> {event_venue}</div>
+"""
+    if event_url:
+        html_content += f'                <div class="event-detail"><a href="{event_url}" class="button">View Event Details</a></div>'
+    
+    html_content += """
+            </div>
+            
+            <p>Don't miss out!</p>
+        </div>
+        <div class="footer">
+            <p>Baltimore Buzz - Discover Amazing Events</p>
+        </div>
+    </div>
+</body>
+</html>
+"""
+    
+    # Attach parts
+    msg.attach(MIMEText(text_content, 'plain'))
+    msg.attach(MIMEText(html_content, 'html'))
+    
+    # Send email
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+        logger.info(f"Reminder email sent successfully to {to_email}")
+    except Exception as e:
+        logger.error(f"Failed to send email: {str(e)}", exc_info=True)
+        raise
+
+
 class FeedbackCreate(BaseModel):
     """Request body for creating/updating feedback"""
     profile_id: UUID = Field(..., description="Profile ID")
