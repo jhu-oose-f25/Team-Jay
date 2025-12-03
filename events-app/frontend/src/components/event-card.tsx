@@ -35,6 +35,8 @@ import {
   CalendarCheck,
   CalendarPlus,
   DownloadCloud,
+  Bell,
+  BellOff,
   Users,
 } from "lucide-react";
 import { EventItem } from "@/types/event";
