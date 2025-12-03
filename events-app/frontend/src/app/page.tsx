@@ -13,6 +13,34 @@ import { useSearch } from "@/contexts/search-context";
 import { useProfile } from "@/contexts/profile-context";
 import { InterestsPicker } from "@/components/interests-picker";
 
+type FilterState = {
+  datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
+  categories?: Category[];
+  noiseLevels?: NoiseLevel[];
+  groupTypes?: GroupType[];
+  distance?: 5 | 10 | 25 | 50 | undefined;
+  rankBy?:
+    | "score"
+    | "date_asc"
+    | "date_desc"
+    | "distance"
+    | "title_asc"
+    | "title_desc";
+  bookmarkedOnly?: boolean;
+  friendsOnly?: boolean;
+};
+
+const createDefaultFilters = (): FilterState => ({
+  datePreset: "All",
+  categories: [],
+  noiseLevels: [],
+  groupTypes: [],
+  distance: undefined,
+  rankBy: "score",
+  bookmarkedOnly: false,
+  friendsOnly: false,
+});
+
 export default function Home() {
   const router = useRouter();
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -42,28 +70,7 @@ export default function Home() {
   }, [profileId, profileLoading, router]);
 
   // Filter state
-  const [filters, setFilters] = useState<{
-    datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
-    categories?: Category[];
-    noiseLevels?: NoiseLevel[];
-    groupTypes?: GroupType[];
-    distance?: 5 | 10 | 25 | 50 | undefined;
-    rankBy?:
-      | "score"
-      | "date_asc"
-      | "date_desc"
-      | "distance"
-      | "title_asc"
-      | "title_desc";
-    bookmarkedOnly?: boolean;
-  }>({
-    datePreset: "All",
-    categories: [],
-    noiseLevels: [],
-    groupTypes: [],
-    distance: undefined,
-    rankBy: "score",
-  });
+  const [filters, setFilters] = useState<FilterState>(() => createDefaultFilters());
 
   // Helper function to convert date presets to date ranges
   const getDateFilters = useCallback(() => {
@@ -126,7 +133,6 @@ export default function Home() {
             strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
             bookmarkedOnly: filters.bookmarkedOnly,
-            search: search || undefined, // Pass search term to backend
           });
 
           // Set backend as connected
@@ -251,12 +257,7 @@ export default function Home() {
   };
 
   const handleClearFilters = () => {
-    setFilters({
-      datePreset: "All",
-      categories: [],
-      distance: undefined,
-      rankBy: "score",
-    });
+    setFilters(createDefaultFilters());
   };
 
   useEffect(() => {
