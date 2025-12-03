@@ -35,6 +35,7 @@ import {
   CalendarCheck,
   CalendarPlus,
   DownloadCloud,
+  Users,
 } from "lucide-react";
 import { EventItem } from "@/types/event";
 import { FeedbackWidget } from "./feedback-widget";
