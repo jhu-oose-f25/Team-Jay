@@ -550,6 +550,50 @@ export async function submitFeedback(
   }
 }
 
+// Get all feedback for a profile
+export interface FeedbackItem {
+  id: string;
+  event_id: string;
+  event_title: string;
+  rating: number;
+  review_text?: string;
+  would_recommend?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FeedbackListResponse {
+  items: FeedbackItem[];
+  total: number;
+}
+
+export async function getProfileFeedback(
+  profileId: string
+): Promise<FeedbackListResponse> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/feedback?profile_id=${profileId}&limit=100`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get feedback: ${response.status} ${response.statusText}`
+      );
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("Error getting feedback:", error);
+    throw error;
+  }
+}
+
 // Follow/Following APIs
 export interface ProfileSummary {
   id: string;
