@@ -120,17 +120,15 @@ export async function checkAndSendReminders(profileId: string): Promise<void> {
     const now = new Date();
     const remindersToNotify: Array<{ reminder: Reminder; event: typeof events[0] }> = [];
 
-    // Check each reminder to see if it's time to notify
+    // Check each reminder to see if the event is within 24 hours
     for (const reminder of activeReminders) {
       const event = eventMap.get(reminder.event_id);
       if (!event) continue;
 
       const eventStart = new Date(event.startAt);
-      const reminderTime = new Date(eventStart.getTime() - reminder.reminder_minutes * 60 * 1000);
+      const minutesUntilEvent = (eventStart.getTime() - now.getTime()) / (60 * 1000);
 
-      // Check if we're within the reminder window (current time >= reminder time and < 2 minutes past)
-      const timeDiff = now.getTime() - reminderTime.getTime();
-      if (timeDiff >= 0 && timeDiff < 2 * 60 * 1000) { // Within 2 minutes of reminder time
+      if (minutesUntilEvent <= 24 * 60 && minutesUntilEvent >= 0) {
         remindersToNotify.push({ reminder, event });
       }
     }
