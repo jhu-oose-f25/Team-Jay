@@ -1918,19 +1918,34 @@ def get_profile_interests(
         header_profile_id = _validate_profile_id_header(x_profile_id)
         effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-        rows = run_sql(
-            text(
-                """
-                set search_path=app,public;
-                SELECT i.id, i.slug, i.name, ui.weight
-                FROM user_interests ui
-                JOIN interests i ON i.id = ui.interest_id
-                WHERE ui.profile_id = :pid
-                ORDER BY ui.weight DESC, i.name
-                """
-            ),
+        # Check if profile exists first
+        profile_check = run_sql(
+            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
             {"pid": effective_profile_id},
-        ).mappings().all()
+        ).first()
+        
+        if not profile_check:
+            logger.warning(f"Profile {effective_profile_id} not found when fetching interests")
+            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+
+        # Fetch all data within the transaction to avoid cursor closure issues
+        with engine.begin() as conn:
+            result = conn.execution_options(stream_results=False).execute(
+                text(
+                    """
+                    set search_path=app,public;
+                    SELECT i.id, i.slug, i.name, ui.weight
+                    FROM user_interests ui
+                    JOIN interests i ON i.id = ui.interest_id
+                    WHERE ui.profile_id = :pid
+                    ORDER BY ui.weight DESC, i.name
+                    """
+                ),
+                {"pid": effective_profile_id},
+            )
+            # Fetch all rows while connection is still open
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
 
         interests = [
             UserInterestOut(
@@ -1942,6 +1957,9 @@ def get_profile_interests(
             for r in rows
         ]
         return UserInterestsResponse(interests=interests)
+    except HTTPException:
+        # Re-raise HTTP exceptions (like 404) as-is
+        raise
     except Exception as e:
         logger.error(f"Error fetching profile interests: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to fetch profile interests: {str(e)}")
@@ -2878,6 +2896,194 @@ def remove_attendance(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to remove attendance: {str(e)}")
+
+
+# === Reminders Endpoints ===
+class ReminderCreate(BaseModel):
+    """Request body for creating a reminder"""
+    reminder_minutes: int = Field(60, ge=1, description="Minutes before event start to send reminder (default: 60)")
+
+
+class ReminderResponse(BaseModel):
+    """Response for reminder operations"""
+    id: UUID
+    profile_id: UUID
+    event_id: str
+    reminder_minutes: int
+    notified: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+@app.post("/profiles/{profile_id}/reminders/{event_id}", status_code=200, response_model=ReminderResponse, tags=["Profiles", "Reminders"])
+def add_reminder(
+    profile_id: UUID,
+    event_id: str,
+    reminder: ReminderCreate,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Create or update a reminder for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile and event exist
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    event_check = run_sql(
+        text("set search_path=app,public; SELECT id, start_at FROM events WHERE id::text = :eid"),
+        {"eid": event_id},
+    ).mappings().first()
+    if not event_check:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    
+    # Check if event is in the past
+    event_start = event_check["start_at"]
+    if isinstance(event_start, str):
+        event_start = datetime.fromisoformat(event_start.replace('Z', '+00:00'))
+    
+    # Compare with current time
+    now = datetime.now(timezone.utc)
+    if isinstance(event_start, datetime):
+        if event_start.tzinfo is None:
+            event_start = event_start.replace(tzinfo=timezone.utc)
+        if event_start < now:
+            raise HTTPException(status_code=400, detail="Cannot set reminder for past events")
+    
+    # Upsert reminder
+    try:
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO reminders (id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at)
+                SELECT gen_random_uuid(), :pid, id, :minutes, false, now(), now()
+                FROM events WHERE id::text = :eid
+                ON CONFLICT (profile_id, event_id)
+                DO UPDATE SET 
+                    reminder_minutes = EXCLUDED.reminder_minutes,
+                    notified = false,
+                    updated_at = now()
+                RETURNING id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at
+            """),
+            {"pid": effective_profile_id, "eid": event_id, "minutes": reminder.reminder_minutes},
+        ).mappings().first()
+        
+        return ReminderResponse(
+            id=result["id"],
+            profile_id=result["profile_id"],
+            event_id=str(result["event_id"]),
+            reminder_minutes=result["reminder_minutes"],
+            notified=result["notified"],
+            created_at=result["created_at"],
+            updated_at=result["updated_at"],
+        )
+    except Exception as e:
+        logger.error(f"Error creating reminder: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to create reminder: {str(e)}")
+
+
+@app.get("/profiles/{profile_id}/reminders/{event_id}", response_model=ReminderResponse, tags=["Profiles", "Reminders"])
+def get_reminder(
+    profile_id: UUID,
+    event_id: str,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Get reminder for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    reminder = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at
+            FROM reminders
+            WHERE profile_id = :pid AND event_id::text = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    ).mappings().first()
+    
+    if not reminder:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    
+    return ReminderResponse(
+        id=reminder["id"],
+        profile_id=reminder["profile_id"],
+        event_id=str(reminder["event_id"]),
+        reminder_minutes=reminder["reminder_minutes"],
+        notified=reminder["notified"],
+        created_at=reminder["created_at"],
+        updated_at=reminder["updated_at"],
+    )
+
+
+@app.delete("/profiles/{profile_id}/reminders/{event_id}", status_code=200, tags=["Profiles", "Reminders"])
+def remove_reminder(
+    profile_id: UUID,
+    event_id: str,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Remove a reminder for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    result = run_sql(
+        text("""
+            set search_path=app,public;
+            DELETE FROM reminders
+            WHERE profile_id = :pid AND event_id::text = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    )
+    
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    
+    return {"message": "Reminder removed successfully", "profile_id": str(effective_profile_id), "event_id": str(event_id)}
+
+
+@app.get("/profiles/{profile_id}/reminders", response_model=List[ReminderResponse], tags=["Profiles", "Reminders"])
+def get_user_reminders(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Get all reminders for a user"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Fetch all data within the transaction to avoid cursor closure issues
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT r.id, r.profile_id, r.event_id, r.reminder_minutes, r.notified, r.created_at, r.updated_at
+                FROM reminders r
+                JOIN events e ON e.id = r.event_id
+                WHERE r.profile_id = :pid
+                AND e.start_at > now()
+                ORDER BY e.start_at ASC
+            """),
+            {"pid": effective_profile_id},
+        )
+        # Fetch all rows while connection is still open
+        all_rows = result.fetchall()
+        reminders = [dict(row._mapping) for row in all_rows]
+    
+    return [
+        ReminderResponse(
+            id=r["id"],
+            profile_id=r["profile_id"],
+            event_id=str(r["event_id"]),
+            reminder_minutes=r["reminder_minutes"],
+            notified=r["notified"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+        for r in reminders
+    ]
 
 
 class FeedbackCreate(BaseModel):
