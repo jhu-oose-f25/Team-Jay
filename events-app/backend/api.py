@@ -837,6 +837,7 @@ def list_events(
     group_types: Optional[str] = Query(None, description="Filter by group types (comma-separated, e.g., 'big_group,family')"),
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
+    q: Optional[str] = Query(None, description="Full-text search across title, description, venue, organizer, and city"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
     friends_only: bool = Query(False, description="Show events where friends have activity (requires profile_id)"),
 ):
