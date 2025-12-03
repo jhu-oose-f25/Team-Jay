@@ -1,10 +1,11 @@
+from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any, Literal
+from typing import Optional, List, Dict, Any, Literal, Mapping
 from fastapi import FastAPI, Query, HTTPException, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
 import json
@@ -207,6 +208,216 @@ class EventOut(BaseModel):
     formatted_address: Optional[str] = None
     lat: Optional[float] = None
     lon: Optional[float] = None
+    friends_attending: int = 0
+    friends_interested: int = 0
+    friends_attended: int = 0
+    friends_bookmarked: int = 0
+    friend_activity: Optional[List["FriendActivityItem"]] = None
+    friend_recommendation_reason: Optional[str] = None
+
+
+class FriendActivityItem(BaseModel):
+    """Details about a friend engaging with an event."""
+    profile_id: str
+    display_name: Optional[str] = None
+    username: Optional[str] = None
+    status: Literal["bookmarked", "interested", "attending", "attended"]
+
+
+FRIEND_STATUS_PRIORITY = {
+    "bookmarked": 1,
+    "interested": 2,
+    "attending": 3,
+    "attended": 4,
+}
+
+
+def _format_friend_name(row: Mapping[str, Any]) -> str:
+    """Prefer first/last name, fall back to username."""
+    first = row.get("first_name")
+    last = row.get("last_name")
+    username = row.get("username")
+    name_parts = [part for part in [first, last] if part]
+    if name_parts:
+        return " ".join(name_parts)
+    return username or "Friend"
+
+
+def _record_friend_activity(entry: Dict[str, Any], row: Mapping[str, Any], status: str) -> None:
+    """Upsert friend activity entry, keeping the highest-priority status."""
+    profile_id = str(row["profile_id"])
+    activities: Dict[str, Dict[str, Any]] = entry.setdefault("activities", {})
+    current = activities.get(profile_id)
+    payload = {
+        "profile_id": profile_id,
+        "display_name": _format_friend_name(row),
+        "username": row.get("username"),
+        "status": status,
+    }
+    if not current or FRIEND_STATUS_PRIORITY[status] > FRIEND_STATUS_PRIORITY.get(current["status"], 0):
+        activities[profile_id] = payload
+
+
+def _friend_reason(entry: Dict[str, Any]) -> Optional[str]:
+    """Build a short sentence explaining the friend-based recommendation."""
+    attending = entry.get("friends_attending", 0)
+    interested = entry.get("friends_interested", 0)
+    bookmarked = entry.get("friends_bookmarked", 0)
+    attended = entry.get("friends_attended", 0)
+
+    def _pluralize(count: int, label: str) -> str:
+        return f"{count} {label}" if count == 1 else f"{count} {label}s"
+
+    if attending:
+        return f"{_pluralize(attending, 'friend')} planning to go"
+    if interested:
+        return f"{_pluralize(interested, 'friend')} interested in this"
+    if bookmarked:
+        return f"{_pluralize(bookmarked, 'friend')} saved this event"
+    if attended:
+        return f"{_pluralize(attended, 'friend')} attended before"
+    return None
+
+
+def _fetch_friend_event_activity(
+    profile_id: UUID,
+    event_ids: List[str],
+    conn: Optional[Any] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Return friend engagement stats for the provided event IDs."""
+    if not profile_id or not event_ids:
+        return {}
+
+    unique_event_ids = sorted({str(eid) for eid in event_ids if eid})
+    if not unique_event_ids:
+        return {}
+
+    def _collect(connection) -> Dict[str, Dict[str, Any]]:
+        friend_rows = connection.execute(
+            text("""
+                set search_path=app,public;
+                SELECT following_id::text AS friend_id
+                FROM follows
+                WHERE follower_id = :pid AND status = 'approved'
+            """),
+            {"pid": profile_id},
+        ).fetchall()
+
+        friend_ids = [row[0] for row in friend_rows if row and row[0]]
+        if not friend_ids:
+            return {}
+
+        attendance_sql = text("""
+            set search_path=app,public;
+            SELECT a.event_id::text AS event_id,
+                   a.profile_id::text AS profile_id,
+                   a.status,
+                   p.username,
+                   p.first_name,
+                   p.last_name
+            FROM attendance a
+            JOIN profiles p ON p.id = a.profile_id
+            WHERE a.profile_id::text IN :friend_ids
+              AND a.event_id::text IN :event_ids
+        """).bindparams(
+            bindparam("friend_ids", value=friend_ids, expanding=True),
+            bindparam("event_ids", value=unique_event_ids, expanding=True),
+        )
+
+        bookmark_sql = text("""
+            set search_path=app,public;
+            SELECT b.event_id::text AS event_id,
+                   b.profile_id::text AS profile_id,
+                   p.username,
+                   p.first_name,
+                   p.last_name
+            FROM bookmarks b
+            JOIN profiles p ON p.id = b.profile_id
+            WHERE b.profile_id::text IN :friend_ids
+              AND b.event_id::text IN :event_ids
+        """).bindparams(
+            bindparam("friend_ids", value=friend_ids, expanding=True),
+            bindparam("event_ids", value=unique_event_ids, expanding=True),
+        )
+
+        attendance_rows = connection.execute(attendance_sql).mappings().all()
+        bookmark_rows = connection.execute(bookmark_sql).mappings().all()
+        return _process_friend_activity(attendance_rows, bookmark_rows)
+
+    if conn is not None:
+        return _collect(conn)
+
+    with engine.begin() as connection:
+        return _collect(connection)
+
+
+def _process_friend_activity(attendance_rows, bookmark_rows):
+    stats: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
+        "friends_attending": 0,
+        "friends_interested": 0,
+        "friends_attended": 0,
+        "friends_bookmarked": 0,
+        "activities": {},
+    })
+
+    for row in attendance_rows:
+        event_id = row["event_id"]
+        status = row["status"] or "interested"
+        entry = stats[event_id]
+        if status == "attending":
+            entry["friends_attending"] += 1
+        elif status == "interested":
+            entry["friends_interested"] += 1
+        elif status == "attended":
+            entry["friends_attended"] += 1
+        _record_friend_activity(entry, row, status)
+
+    for row in bookmark_rows:
+        event_id = row["event_id"]
+        entry = stats[event_id]
+        entry["friends_bookmarked"] += 1
+        _record_friend_activity(entry, row, "bookmarked")
+
+    finalized: Dict[str, Dict[str, Any]] = {}
+    for event_id, data in stats.items():
+        activities = list(data["activities"].values())
+        activities.sort(key=lambda act: (-FRIEND_STATUS_PRIORITY.get(act["status"], 0), act["display_name"]))
+        data["activities"] = activities
+        data["reason"] = _friend_reason(data)
+        finalized[event_id] = data
+
+    return finalized
+
+
+def _friend_score_boost(entry: Dict[str, Any]) -> float:
+    """Calculate a bounded boost to the score based on friend activity."""
+    attending = entry.get("friends_attending", 0) + entry.get("friends_attended", 0)
+    interested = entry.get("friends_interested", 0)
+    bookmarked = entry.get("friends_bookmarked", 0)
+    raw = attending * 0.12 + interested * 0.06 + bookmarked * 0.03
+    return min(0.35, raw)
+
+
+FRIENDS_FILTER_SQL = """
+(
+    EXISTS (
+        SELECT 1
+        FROM follows f_att
+        JOIN attendance fa ON fa.profile_id = f_att.following_id
+        WHERE f_att.follower_id = :profile_id
+          AND f_att.status = 'approved'
+          AND fa.event_id = e.id
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM follows f_book
+        JOIN bookmarks fb ON fb.profile_id = f_book.following_id
+        WHERE f_book.follower_id = :profile_id
+          AND f_book.status = 'approved'
+          AND fb.event_id = e.id
+    )
+)
+"""
 
 
 class EventsResponse(BaseModel):
@@ -635,6 +846,8 @@ def list_events(
     - If rank_by != 'score': DB-ordered page (no re-ranking).
     - If rank_by == 'score': pull a candidate pool, compute scores in-memory (classic or bandit), then paginate.
     """
+    if friends_only and not profile_id:
+        raise HTTPException(status_code=400, detail="profile_id is required when friends_only is True")
 
     def _as_aware_utc(dt: datetime) -> datetime:
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
@@ -695,6 +908,9 @@ def list_events(
             if not profile_id:
                 raise HTTPException(status_code=400, detail="profile_id is required when bookmarked_only is True")
             where_conditions.append("b.profile_id = :profile_id")
+            count_params["profile_id"] = profile_id
+        if friends_only:
+            where_conditions.append(FRIENDS_FILTER_SQL)
             count_params["profile_id"] = profile_id
         
         # Add date range filters
@@ -802,6 +1018,9 @@ def list_events(
                 bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
                 filters.append("b.profile_id = :profile_id")
                 params["profile_id"] = profile_id
+            if friends_only:
+                filters.append(FRIENDS_FILTER_SQL)
+                params["profile_id"] = profile_id
             
             # Add date range filters
             if date_start_dt:
@@ -881,25 +1100,56 @@ def list_events(
                 params,
             ).mappings().all()
 
-            items = [
-                EventOut(
-                    id=str(r["id"]),
-                    title=r["title"],
-                    start_at=r["start_at"],
-                    end_at=r["end_at"],
-                    url=r["url"],
-                    category=r["category"] or "Other",
-                    venue_name=r["venue_name"] or "TBD",
-                    city=r["city"] or "Baltimore",
-                    state=r["state"] or "MD",
-                    provider=r["provider"],
-                    organizer_name=r["organizer_name"],
-                    distance_mi=float(r["distance_mi"]) if r["distance_mi"] is not None else None,
-                    score=0.0,
-                    explanations=None,
+            friend_activity_map: Dict[str, Dict[str, Any]] = {}
+            if profile_id:
+                friend_activity_map = _fetch_friend_event_activity(
+                    profile_id,
+                    [str(r["id"]) for r in rows],
+                    conn=conn,
                 )
-                for r in rows
-            ]
+
+            items = []
+            for r in rows:
+                eid = str(r["id"])
+                friend_info = friend_activity_map.get(eid)
+                friend_items = None
+                friend_reason = None
+                if friend_info:
+                    friend_items = [
+                        FriendActivityItem(
+                            profile_id=activity["profile_id"],
+                            display_name=activity.get("display_name"),
+                            username=activity.get("username"),
+                            status=activity["status"],
+                        )
+                        for activity in friend_info.get("activities", [])
+                    ] or None
+                    friend_reason = friend_info.get("reason")
+
+                items.append(
+                    EventOut(
+                        id=eid,
+                        title=r["title"],
+                        start_at=r["start_at"],
+                        end_at=r["end_at"],
+                        url=r["url"],
+                        category=r["category"] or "Other",
+                        venue_name=r["venue_name"] or "TBD",
+                        city=r["city"] or "Baltimore",
+                        state=r["state"] or "MD",
+                        provider=r["provider"],
+                        organizer_name=r["organizer_name"],
+                        distance_mi=float(r["distance_mi"]) if r["distance_mi"] is not None else None,
+                        score=0.0,
+                        explanations=None,
+                        friends_attending=friend_info.get("friends_attending", 0) if friend_info else 0,
+                        friends_interested=friend_info.get("friends_interested", 0) if friend_info else 0,
+                        friends_attended=friend_info.get("friends_attended", 0) if friend_info else 0,
+                        friends_bookmarked=friend_info.get("friends_bookmarked", 0) if friend_info else 0,
+                        friend_activity=friend_items,
+                        friend_recommendation_reason=friend_reason,
+                    )
+                )
 
             total_pages = (total_count + page_size - 1) // page_size
             return EventsResponse(
@@ -929,6 +1179,9 @@ def list_events(
         if bookmarked_only:
             score_bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
             score_filters.append("b.profile_id = :profile_id")
+            base_params["profile_id"] = profile_id
+        if friends_only:
+            score_filters.append(FRIENDS_FILTER_SQL)
             base_params["profile_id"] = profile_id
         
         # Add date range filters
@@ -1013,6 +1266,9 @@ def list_events(
             return EventsResponse(items=[], total=0, page=page, page_size=page_size, total_pages=0)
 
         ev_ids = [str(r["id"]) for r in rows]
+        friend_activity_map: Dict[str, Dict[str, Any]] = {}
+        if profile_id:
+            friend_activity_map = _fetch_friend_event_activity(profile_id, ev_ids, conn=conn)
         ev_matrix = load_event_interest_matrix(ev_ids)
 
         profile_vec: Dict[str, float] = {}
@@ -1068,6 +1324,26 @@ def list_events(
                     fb_grouptype_map=fb_grouptype_map,        # NEW
                 )
 
+            friend_info = friend_activity_map.get(eid) if profile_id else None
+            friend_reason = None
+            friend_items = None
+            if friend_info:
+                score_val += _friend_score_boost(friend_info)
+                friend_reason = friend_info.get("reason")
+                if friend_reason:
+                    if explanations is None:
+                        explanations = []
+                    explanations.append(friend_reason)
+                friend_items = [
+                    FriendActivityItem(
+                        profile_id=activity["profile_id"],
+                        display_name=activity.get("display_name"),
+                        username=activity.get("username"),
+                        status=activity["status"],
+                    )
+                    for activity in friend_info.get("activities", [])
+                ] or None
+
             scored.append(
                 EventOut(
                     id=eid,
@@ -1084,6 +1360,12 @@ def list_events(
                     distance_mi=distance,
                     score=float(score_val),
                     explanations=explanations,
+                    friends_attending=friend_info.get("friends_attending", 0) if friend_info else 0,
+                    friends_interested=friend_info.get("friends_interested", 0) if friend_info else 0,
+                    friends_attended=friend_info.get("friends_attended", 0) if friend_info else 0,
+                    friends_bookmarked=friend_info.get("friends_bookmarked", 0) if friend_info else 0,
+                    friend_activity=friend_items,
+                    friend_recommendation_reason=friend_reason,
                 )
             )
 
@@ -1092,10 +1374,8 @@ def list_events(
         end = start + page_size
         page_items = scored[start:end]
 
-        # Use filtered count if we filtered by categories or search
-        # (since we pull a candidate pool and filter in SQL, then score in memory)
-        has_filters = category_list or (q and q.strip())
-        filtered_total = len(scored) if has_filters else total_count
+        # Use filtered count if we filtered by categories
+        filtered_total = len(scored) if category_list else total_count
         total_pages = (filtered_total + page_size - 1) // page_size
         return EventsResponse(
             items=page_items,
@@ -3710,6 +3990,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         return FeedbackResponse(
             id=result[0],
             profile_id=result[1],
+            event_id=str(result[2]),
             event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
