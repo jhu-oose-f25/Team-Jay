@@ -133,7 +133,6 @@ export default function Home() {
             strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
             bookmarkedOnly: filters.bookmarkedOnly,
-            friendsOnly: filters.friendsOnly,
           });
 
           // Set backend as connected
@@ -167,7 +166,7 @@ export default function Home() {
         setIsLoading(false);
       }
     },
-    [filters, profileId, getDateFilters, userInterests]
+    [filters, profileId, getDateFilters, userInterests, search]
   );
 
   const handlePageChange = (newPage: number) => {
@@ -182,11 +181,12 @@ export default function Home() {
   };
 
   // Filter events based on current filters
-  // Note: If backend is connected, most filtering is done server-side
-  // This frontend filtering is mainly for search and additional client-side filtering
+  // Note: If backend is connected, most filtering (including search) is done server-side
+  // This frontend filtering is only for additional client-side filtering when backend is not connected
   const filteredEvents = events.filter((event) => {
-    // Search filter (only if search is active)
-    if (search) {
+    // Search filter is now handled by backend, so skip client-side search filtering
+    // when backend is connected
+    if (search && !backendConnected) {
       const searchTerm = search.toLowerCase();
       const matchesSearch =
         event.title.toLowerCase().includes(searchTerm) ||
