@@ -71,6 +71,7 @@ interface EventCardProps {
   onFeedbackSubmitted?: () => void;
   onBookmarkChange?: (eventId: string, isBookmarked: boolean) => void;
   initialBookmarkStatus?: boolean;
+  existingFeedbackRating?: number;
 }
 
 const categoryEmojis: Record<string, string> = {
@@ -252,6 +253,7 @@ export function EventCard({
   onFeedbackSubmitted,
   onBookmarkChange,
   initialBookmarkStatus,
+  existingFeedbackRating,
 }: EventCardProps) {
   const [isBookmarked, setIsBookmarked] = useState(
     initialBookmarkStatus ?? false
@@ -737,6 +739,7 @@ export function EventCard({
                 event={event}
                 profileId={profileId}
                 onFeedbackSubmitted={onFeedbackSubmitted}
+                existingRating={existingFeedbackRating}
               />
             </div>
           )}

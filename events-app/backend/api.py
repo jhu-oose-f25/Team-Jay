@@ -52,6 +52,8 @@ except ModuleNotFoundError:
         fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
         build_explanations_rich,    
         feature_dim, load_profile_vector, load_event_interest_matrix,
+        ensure_bandit_state, load_linucb_state, build_explanations,
+        fetch_feedback_grouptype_map,
     )
     from dedupe import get_event_aliases, get_canonical_event
     from integrity_checks import run_all_checks
@@ -627,7 +629,7 @@ def list_events(
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
-    q: Optional[str] = Query(None, description="Search query string (searches title, description, venue, organizer)"),
+    q: Optional[str] = Query(None, description="Search query to filter events by title, description, or venue"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -672,11 +674,21 @@ def list_events(
     group_type_list = []
     if group_types:
         group_type_list = [gt.strip().lower() for gt in group_types.split(',') if gt.strip()]
+    
+    # Parse search query
+    search_query = q.strip() if q else None
 
     with engine.connect() as conn:
         # Build total count query with optional category and noise level filters
         where_conditions = ["e.start_at > :now"]
         count_params = {"now": now}
+        
+        # Add search filter (search in title, venue_name, organizer_name)
+        if search_query:
+            where_conditions.append(
+                "(e.title ILIKE :search OR e.venue_name ILIKE :search OR e.organizer_name ILIKE :search)"
+            )
+            count_params["search"] = f"%{search_query}%"
         
         # Add bookmark filter
         if bookmarked_only:
@@ -778,6 +790,11 @@ def list_events(
             # Build filter conditions for categories and noise levels
             filters = []
             params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
+            
+            # Add search filter
+            if search_query:
+                filters.append("(e.title ILIKE :search OR e.venue_name ILIKE :search OR e.organizer_name ILIKE :search)")
+                params["search"] = f"%{search_query}%"
             
             # Add bookmark filter
             bookmark_join = ""
@@ -901,6 +918,11 @@ def list_events(
         # Build filter conditions for categories and noise levels
         score_filters = []
         base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
+        
+        # Add search filter
+        if search_query:
+            score_filters.append("(e.title ILIKE :search OR e.venue_name ILIKE :search OR e.organizer_name ILIKE :search)")
+            base_params["search"] = f"%{search_query}%"
         
         # Add bookmark filter
         score_bookmark_join = ""
@@ -1814,33 +1836,38 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
     """
     [B2] Get the catalog of all available interests.
     """
-    # Use real database data (database is working again)
-    logger.info("Fetching real interests from database")
-        
-    _validate_profile_id_header(x_profile_id)
+    try:
+        # Use real database data (database is working again)
+        logger.info("Fetching real interests from database")
+            
+        _validate_profile_id_header(x_profile_id)
 
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            SELECT id, slug, name, description, icon, color
-            FROM interests
-            ORDER BY name
-            """
-        )
-    ).mappings().all()
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    set search_path=app,public;
+                    SELECT id, slug, name, description, icon, color
+                    FROM interests
+                    ORDER BY name
+                    """
+                )
+            ).mappings().all()
 
-    return [
-        InterestOut(
-            id=r["id"],
-            slug=r["slug"] or "",
-            name=r["name"],
-            description=r["description"],
-            icon=r["icon"],
-            color=r["color"],
-        )
-        for r in rows
-    ]
+        return [
+            InterestOut(
+                id=r["id"],
+                slug=r["slug"] or "",
+                name=r["name"],
+                description=r["description"],
+                icon=r["icon"],
+                color=r["color"],
+            )
+            for r in rows
+        ]
+    except Exception as e:
+        logger.error(f"Failed to fetch interests: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch interests: {str(e)}")
 
 
 
@@ -1971,20 +1998,22 @@ def get_profile_interests(
         header_profile_id = _validate_profile_id_header(x_profile_id)
         effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-        # Check if profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": effective_profile_id},
-        ).fetchone()
-        
-        if not profile_check:
-            # Profile doesn't exist yet, return empty interests (not an error)
-            logger.info(f"Profile {effective_profile_id} not found, returning empty interests")
-            return UserInterestsResponse(interests=[])
+        # Use a single connection for both queries to avoid pool exhaustion
+        with engine.connect() as conn:
+            # Check if profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": effective_profile_id},
+            ).fetchone()
+            
+            if not profile_check:
+                # Profile doesn't exist yet, return empty interests (not an error)
+                logger.info(f"Profile {effective_profile_id} not found, returning empty interests")
+                return UserInterestsResponse(interests=[])
 
         # Use a connection context to ensure proper result handling
         with engine.connect() as conn:
-            rows = list(conn.execute(
+            rows = conn.execute(
                 text(
                     """
                     set search_path=app,public;
@@ -1996,7 +2025,7 @@ def get_profile_interests(
                     """
                 ),
                 {"pid": effective_profile_id},
-            ).mappings().all())
+            ).mappings().all()
 
             interests = [
                 UserInterestOut(
@@ -3608,51 +3637,62 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
-        # Convert profile_id string to UUID
+        # Convert profile_id to UUID (it might come as UUID or string)
         try:
-            profile_uuid = UUID(feedback_data.profile_id)
+            if isinstance(feedback_data.profile_id, str):
+                profile_uuid = UUID(feedback_data.profile_id)
+            else:
+                profile_uuid = feedback_data.profile_id
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
         
-        # Verify profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": profile_uuid},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
+        logger.info(f"Submitting feedback for profile {profile_uuid}, event {feedback_data.event_id}, rating {feedback_data.rating}")
+        
+        # Use a single connection for all queries to avoid pool exhaustion
+        with engine.begin() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": profile_uuid},
+            ).fetchone()
+            if not profile_check:
+                logger.warning(f"Profile {profile_uuid} not found")
+                raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
 
-        # Verify event exists
-        event_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
-            {"eid": feedback_data.event_id},
-        ).fetchone()
-        if not event_check:
-            raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
+            # Verify event exists
+            event_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
+                {"eid": feedback_data.event_id},
+            ).fetchone()
+            if not event_check:
+                logger.warning(f"Event {feedback_data.event_id} not found")
+                raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
 
-        # Upsert feedback
-        result = run_sql(
-            text("""
-                set search_path=app,public;
-                INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
-                SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
-                FROM events e WHERE e.id::text = :eid
-                ON CONFLICT (profile_id, event_id)
-                DO UPDATE SET 
-                    rating = EXCLUDED.rating,
-                    review_text = EXCLUDED.review_text,
-                    would_recommend = EXCLUDED.would_recommend,
-                    updated_at = now()
-                RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
-            """),
-            {
-                "pid": profile_uuid,
-                "eid": feedback_data.event_id,
-                "rating": feedback_data.rating,
-                "review_text": feedback_data.review_text,
-                "would_recommend": feedback_data.would_recommend,
-            },
-        ).fetchone()
+            # Upsert feedback
+            logger.info(f"Upserting feedback...")
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
+                    SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
+                    FROM events e WHERE e.id::text = :eid
+                    ON CONFLICT (profile_id, event_id)
+                    DO UPDATE SET 
+                        rating = EXCLUDED.rating,
+                        review_text = EXCLUDED.review_text,
+                        would_recommend = EXCLUDED.would_recommend,
+                        updated_at = now()
+                    RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
+                """),
+                {
+                    "pid": profile_uuid,
+                    "eid": feedback_data.event_id,
+                    "rating": feedback_data.rating,
+                    "review_text": feedback_data.review_text,
+                    "would_recommend": feedback_data.would_recommend,
+                },
+            ).fetchone()
+            logger.info(f"Upsert result: {result}")
 
         if not result:
             raise HTTPException(status_code=500, detail="Failed to create/update feedback")
@@ -3670,7 +3710,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
         return FeedbackResponse(
             id=result[0],
             profile_id=result[1],
-            event_id=result[2],
+            event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
             would_recommend=result[5],
@@ -3681,6 +3721,7 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     except HTTPException:
         raise
     except Exception as e:
+        logger.error(f"Failed to process feedback: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to process feedback: {str(e)}")
 
 
@@ -3696,39 +3737,41 @@ def get_feedback(
     Used for QA/UI display of user's feedback history.
     """
     try:
-        # Verify profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": profile_id},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
+        # Use a single connection for all queries to avoid pool exhaustion
+        with engine.connect() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": profile_id},
+            ).fetchone()
+            if not profile_check:
+                raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
 
-        # Get feedback with event titles, sorted by newest first
-        rows = run_sql(
-            text("""
-                set search_path=app,public;
-                SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
-                       f.would_recommend, f.created_at, f.updated_at
-                FROM feedback f
-                JOIN events e ON e.id = f.event_id
-                WHERE f.profile_id = :pid
-                ORDER BY f.created_at DESC
-                LIMIT :limit
-            """),
-            {"pid": profile_id, "limit": limit},
-        ).mappings().all()
+            # Get feedback with event titles, sorted by newest first
+            rows = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
+                           f.would_recommend, f.created_at, f.updated_at
+                    FROM feedback f
+                    JOIN events e ON e.id = f.event_id
+                    WHERE f.profile_id = :pid
+                    ORDER BY f.created_at DESC
+                    LIMIT :limit
+                """),
+                {"pid": profile_id, "limit": limit},
+            ).mappings().all()
 
-        # Get total count for this profile
-        total_count = run_sql(
-            text("set search_path=app,public; SELECT COUNT(*) FROM feedback WHERE profile_id = :pid"),
-            {"pid": profile_id},
-        ).scalar_one()
+            # Get total count for this profile
+            total_count = conn.execute(
+                text("set search_path=app,public; SELECT COUNT(*) FROM feedback WHERE profile_id = :pid"),
+                {"pid": profile_id},
+            ).scalar_one()
 
         items = [
             FeedbackItem(
                 id=r["id"],
-                event_id=r["event_id"],
+                event_id=str(r["event_id"]),
                 event_title=r["event_title"],
                 rating=r["rating"],
                 review_text=r["review_text"],
@@ -3744,6 +3787,7 @@ def get_feedback(
     except HTTPException:
         raise
     except Exception as e:
+        logger.error(f"Failed to get feedback: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to get feedback: {str(e)}")
 
 

@@ -1,12 +1,12 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { EventGrid } from "@/components/event-grid";
 import { FilterBar, NoiseLevel, GroupType } from "@/components/filter-bar";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
-import { fetchEventsFromAPI } from "@/lib/api";
+import { fetchEventsFromAPI, getProfileFeedback } from "@/lib/api";
 import { fetchEventsMock } from "@/lib/data";
 import { EventItem, Category } from "@/types/event";
 import { useSearch } from "@/contexts/search-context";
@@ -25,6 +25,7 @@ export default function Home() {
   );
   const [showInterestsPicker, setShowInterestsPicker] = useState(false);
   const [hasCheckedInitialInterests, setHasCheckedInitialInterests] = useState(false);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, number>>({});
   const { search } = useSearch();
   const { profileId, userInterests, isLoading: profileLoading } = useProfile();
 
@@ -102,6 +103,26 @@ export default function Home() {
     }
   }, [filters.datePreset]);
 
+  // Debounced search - wait for user to stop typing before making API call
+  const [debouncedSearch, setDebouncedSearch] = useState(search);
+  const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Debounce the search input (wait 500ms after user stops typing)
+  useEffect(() => {
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
+    }
+    searchTimeoutRef.current = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 500); // 500ms delay
+
+    return () => {
+      if (searchTimeoutRef.current) {
+        clearTimeout(searchTimeoutRef.current);
+      }
+    };
+  }, [search]);
+
   const loadEvents = useCallback(
     async (pageNum: number) => {
       try {
@@ -126,7 +147,7 @@ export default function Home() {
             strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
             bookmarkedOnly: filters.bookmarkedOnly,
-            search: search || undefined, // Pass search term to backend
+            search: debouncedSearch || undefined, // Pass debounced search query to backend
           });
 
           // Set backend as connected
@@ -160,7 +181,7 @@ export default function Home() {
         setIsLoading(false);
       }
     },
-    [filters, profileId, getDateFilters, userInterests, search]
+    [filters, profileId, getDateFilters, userInterests, debouncedSearch]
   );
 
   const handlePageChange = (newPage: number) => {
@@ -173,6 +194,35 @@ export default function Home() {
     setCurrentPage(1);
     loadEvents(1);
   };
+
+  // Reload events when debounced search changes
+  useEffect(() => {
+    if (profileId && !profileLoading) {
+      setCurrentPage(1);
+      loadEvents(1);
+    }
+  }, [debouncedSearch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load feedback for the current user
+  useEffect(() => {
+    if (profileId && !profileLoading) {
+      const loadFeedback = async () => {
+        try {
+          const feedbackResponse = await getProfileFeedback(profileId);
+          const map: Record<string, number> = {};
+          // Use 'items' as that's what the API returns
+          const feedbackItems = feedbackResponse?.items || [];
+          feedbackItems.forEach((item) => {
+            map[item.event_id] = item.rating;
+          });
+          setFeedbackMap(map);
+        } catch (err) {
+          console.error("Failed to load feedback:", err);
+        }
+      };
+      loadFeedback();
+    }
+  }, [profileId, profileLoading]);
 
   // Filter events based on current filters
   // Note: If backend is connected, most filtering (including search) is done server-side
@@ -452,7 +502,24 @@ export default function Home() {
         <EventGrid
           items={filteredEvents}
           isLoading={isLoading && events.length === 0}
-          onFeedbackSubmitted={() => loadEvents(currentPage)}
+          feedbackMap={feedbackMap}
+          onFeedbackSubmitted={async () => {
+            // Reload events and refresh feedback
+            loadEvents(currentPage);
+            if (profileId) {
+              try {
+                const feedbackResponse = await getProfileFeedback(profileId);
+                const map: Record<string, number> = {};
+                const feedbackItems = feedbackResponse?.items || [];
+                feedbackItems.forEach((item) => {
+                  map[item.event_id] = item.rating;
+                });
+                setFeedbackMap(map);
+              } catch (err) {
+                console.error("Failed to refresh feedback:", err);
+              }
+            }
+          }}
         />
       </div>
 

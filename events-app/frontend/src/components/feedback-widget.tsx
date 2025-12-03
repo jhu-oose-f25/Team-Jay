@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -12,12 +12,20 @@ interface FeedbackWidgetProps {
   event: EventItem;
   profileId: string;
   onFeedbackSubmitted?: () => void;
+  existingRating?: number | null; // Pass existing feedback if already submitted
 }
 
-export function FeedbackWidget({ event, profileId, onFeedbackSubmitted }: FeedbackWidgetProps) {
+export function FeedbackWidget({ event, profileId, onFeedbackSubmitted, existingRating }: FeedbackWidgetProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submittedRating, setSubmittedRating] = useState<number | null>(null);
+  const [submittedRating, setSubmittedRating] = useState<number | null>(existingRating ?? null);
   const [error, setError] = useState<string | null>(null);
+
+  // Update submittedRating when existingRating prop changes
+  useEffect(() => {
+    if (existingRating !== undefined) {
+      setSubmittedRating(existingRating);
+    }
+  }, [existingRating]);
 
   const handleRating = async (rating: number) => {
     try {
