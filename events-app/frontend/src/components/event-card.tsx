@@ -35,6 +35,8 @@ import {
   CalendarCheck,
   CalendarPlus,
   DownloadCloud,
+  Bell,
+  BellOff,
 } from "lucide-react";
 import { EventItem } from "@/types/event";
 import { FeedbackWidget } from "./feedback-widget";
@@ -46,6 +48,9 @@ import {
   setAttendance,
   removeAttendance,
   getUserActivity,
+  addReminder,
+  removeReminder,
+  checkReminderStatus,
 } from "@/lib/api";
 import { downloadICSFile, getGoogleCalendarUrl } from "@/lib/calendar";
 import dynamic from "next/dynamic";
@@ -112,6 +117,8 @@ export function EventCard({
   const [isBookmarkLoading, setIsBookmarkLoading] = useState(false);
   const [attendanceStatus, setAttendanceStatus] = useState<'interested' | 'attending' | 'attended' | null>(null);
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
+  const [hasReminder, setHasReminder] = useState(false);
+  const [isReminderLoading, setIsReminderLoading] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
 
@@ -167,6 +174,21 @@ export function EventCard({
         }
       };
       loadAttendanceStatus();
+    }
+  }, [profileId, event.id]);
+
+  // Load reminder status on mount
+  useEffect(() => {
+    if (profileId && event.id && isValidUUID(event.id)) {
+      const loadReminderStatus = async () => {
+        try {
+          const reminder = await checkReminderStatus(profileId, event.id);
+          setHasReminder(reminder !== null);
+        } catch (error) {
+          console.error('Failed to load reminder status:', error);
+        }
+      };
+      loadReminderStatus();
     }
   }, [profileId, event.id]);
 
@@ -230,6 +252,34 @@ export function EventCard({
       console.error('Failed to update RSVP:', error);
     } finally {
       setIsAttendanceLoading(false);
+    }
+  };
+
+  const handleReminderToggle = async () => {
+    if (!profileId) {
+      return;
+    }
+
+    // Only allow reminders for real events with UUIDs (not mock data)
+    if (!isValidUUID(event.id)) {
+      console.warn("Cannot set reminder for mock data events");
+      return;
+    }
+
+    setIsReminderLoading(true);
+    try {
+      if (hasReminder) {
+        await removeReminder(profileId, event.id);
+        setHasReminder(false);
+      } else {
+        // Default to 1 hour before event
+        await addReminder(profileId, event.id, 60);
+        setHasReminder(true);
+      }
+    } catch (error) {
+      console.error("Failed to toggle reminder:", error);
+    } finally {
+      setIsReminderLoading(false);
     }
   };
 
@@ -748,6 +798,42 @@ export function EventCard({
                     : isBookmarked
                     ? "Remove from My Collections"
                     : "Add to My Collections"}
+                </TooltipContent>
+              </Tooltip>
+
+              {/* Reminder Button */}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={`p-1 h-auto focus-ring ${
+                      hasReminder
+                        ? "text-[var(--brand)]"
+                        : "text-muted-foreground hover:text-[var(--brand)]"
+                    }`}
+                    onClick={handleReminderToggle}
+                    disabled={isReminderLoading || !profileId}
+                    aria-pressed={hasReminder}
+                    aria-label={
+                      hasReminder ? "Remove reminder" : "Set reminder"
+                    }
+                  >
+                    {isReminderLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : hasReminder ? (
+                      <Bell className="w-4 h-4 fill-[var(--brand)]" />
+                    ) : (
+                      <BellOff className="w-4 h-4" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {!profileId
+                    ? "Log in to set reminders"
+                    : hasReminder
+                    ? "Remove reminder (1 hour before event)"
+                    : "Set reminder (1 hour before event)"}
                 </TooltipContent>
               </Tooltip>
             </div>

@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
 import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest, InterestPreference, getProfile, ProfileDetails } from '@/lib/api';
+import { startReminderService, requestNotificationPermission } from '@/lib/notifications';
 
 interface ProfileContextType {
   profileId: string | null;
@@ -41,9 +42,19 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     try {
       const userInterestsData = await getProfileInterests(pid);
       setUserInterests(userInterestsData.interests);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load user interests:', err);
+      // If it's a 404 or 500, the profile might not exist yet or there's a server error
       // Don't set error here as user might not have set preferences yet
+      // For 500 errors, it might be a temporary server issue, so we'll just log it
+      if (err?.message?.includes('500') || err?.message?.includes('Internal Server Error')) {
+        console.warn('Server error loading interests - profile may not be fully initialized yet');
+        // Return empty interests array as fallback
+        setUserInterests([]);
+      } else {
+        // For other errors, also set empty array as fallback
+        setUserInterests([]);
+      }
     }
   }, []);
 
@@ -108,6 +119,22 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     initializeProfile();
   }, [initializeProfile]);
+
+  // Start reminder service when profile is loaded
+  useEffect(() => {
+    if (!profileId || !isClient) return;
+
+    // Request notification permission when user logs in
+    requestNotificationPermission().catch(err => {
+      console.warn('Failed to request notification permission:', err);
+    });
+
+    // Start the reminder checking service
+    const cleanup = startReminderService(profileId);
+
+    // Cleanup on unmount or profile change
+    return cleanup;
+  }, [profileId, isClient]);
 
   const updateInterests = async (preferences: InterestPreference[]) => {
     if (!profileId) {
