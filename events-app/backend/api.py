@@ -841,6 +841,7 @@ def list_events(
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
     q: Optional[str] = Query(None, description="Full-text search across title, description, venue, organizer, and city"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
+    friends_only: bool = Query(False, description="Show only events with friend activity (requires profile_id)"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
@@ -3992,13 +3993,8 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
             logger.error(f"Learning update failed for profile {profile_uuid}, event {feedback_data.event_id}: {e}\n{traceback.format_exc()}")
 
         return FeedbackResponse(
-<<<<<<< HEAD
-            id=str(result[0]),
-            profile_id=str(result[1]),
-=======
             id=result[0],
             profile_id=result[1],
->>>>>>> f72c56bbf9d7d8be10251f81e57f5bc294500317
             event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
@@ -4059,7 +4055,7 @@ def get_feedback(
         items = [
             FeedbackItem(
                 id=r["id"],
-                event_id=r["event_id"],
+                event_id=str(r["event_id"]),
                 event_title=r["event_title"],
                 rating=r["rating"],
                 review_text=r["review_text"],
