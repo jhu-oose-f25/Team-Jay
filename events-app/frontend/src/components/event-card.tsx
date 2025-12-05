@@ -75,39 +75,12 @@ interface EventCardProps {
   existingFeedbackRating?: number;
 }
 
-const categoryEmojis: Record<string, string> = {
-  Music: "🎵",
-  "Arts & Theatre": "🎭",
-  // Map "Arts" to "Arts & Theatre" emoji for backwards compatibility
-  Arts: "🎭",
-  Academic: "🎓",
-  Sports: "⚽",
-  Volunteering: "🤝",
-  Tech: "💻",
-  Social: "🗣️",
-  Outdoors: "🌿",
-  Film: "🎬",
-  Food: "🍽️",
-  Miscellaneous: "📋",
-  Other: "⭐",
-};
+// Import shared constants to avoid duplication (DRY principle)
+import { CATEGORY_EMOJIS, CATEGORY_GRADIENTS, CATEGORY_COLORS } from "@/lib/constants";
 
-// Category-based gradient backgrounds for placeholder images - more vibrant and modern
-const categoryGradients: Record<string, string> = {
-  Music: "from-rose-100 via-pink-100 to-orange-100",
-  "Arts & Theatre": "from-purple-100 via-violet-100 to-fuchsia-100",
-  Arts: "from-purple-100 via-violet-100 to-fuchsia-100",
-  Academic: "from-blue-100 via-indigo-100 to-cyan-100",
-  Sports: "from-green-100 via-emerald-100 to-teal-100",
-  Volunteering: "from-amber-100 via-yellow-100 to-orange-100",
-  Tech: "from-blue-100 via-sky-100 to-cyan-100",
-  Social: "from-amber-100 via-orange-100 to-rose-100",
-  Outdoors: "from-green-100 via-lime-100 to-emerald-100",
-  Film: "from-slate-100 via-gray-100 to-zinc-100",
-  Food: "from-orange-100 via-red-100 to-rose-100",
-  Miscellaneous: "from-gray-100 via-slate-100 to-zinc-100",
-  Other: "from-gray-100 via-slate-100 to-zinc-100",
-};
+// Use imported constants
+const categoryEmojis = CATEGORY_EMOJIS;
+const categoryGradients = CATEGORY_GRADIENTS;
 
 // Get Unsplash image URL for category (free, no API key needed for basic usage)
 function getCategoryImageUrl(category: string): string | null {
@@ -128,24 +101,8 @@ function getCategoryImageUrl(category: string): string | null {
   return categoryMap[category] || categoryMap["Social"];
 }
 
-const categoryColors: Record<string, string> = {
-  Music: "bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20",
-  "Arts & Theatre": "bg-purple-100 text-purple-700 border-purple-200",
-  // Map "Arts" to "Arts & Theatre" styling for backwards compatibility
-  Arts: "bg-purple-100 text-purple-700 border-purple-200",
-  Academic: "bg-blue-100 text-blue-700 border-blue-200",
-  Sports: "bg-green-100 text-green-700 border-green-200",
-  Volunteering:
-    "bg-[var(--mint)]/10 text-[var(--mint)] border-[var(--mint)]/20",
-  Tech: "bg-blue-100 text-blue-700 border-blue-200",
-  Social:
-    "bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20",
-  Outdoors: "bg-green-100 text-green-700 border-green-200",
-  Film: "bg-gray-100 text-gray-700 border-gray-200",
-  Food: "bg-orange-100 text-orange-700 border-orange-200",
-  Miscellaneous: "bg-gray-100 text-gray-700 border-gray-200",
-  Other: "bg-gray-100 text-gray-700 border-gray-200",
-};
+// Use imported category colors
+const categoryColors = CATEGORY_COLORS;
 
 // Hash function to generate consistent colors based on event ID or venue name
 function hashToColor(seed: string): string {
