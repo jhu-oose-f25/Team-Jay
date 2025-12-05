@@ -594,6 +594,87 @@ def _fmt_neighborhood(city: str | None, venue_name: str | None) -> str | None:
     nb = _to_neighborhood(city, venue_name)
     return nb.title() if nb else None
 
+
+def _interest_contributions(
+    event_vec: dict[str, float],
+    profile_vec: dict[str, float],
+    threshold: float = 0.08,
+) -> list[tuple[str, float]]:
+    contribs = []
+    for slug, e_w in event_vec.items():
+        u_w = profile_vec.get(slug, 0.0)
+        c = e_w * u_w
+        if c > threshold:
+            contribs.append((slug, c))
+    contribs.sort(key=lambda x: x[1], reverse=True)
+    return contribs
+
+
+def _time_reason(start_at, now: datetime) -> str | None:
+    dt = start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc)
+    hrs = (dt - now).total_seconds() / 3600.0
+    if hrs <= 0:
+        return "Happening now"
+    if hrs <= 24:
+        return "Happening today"
+    return None
+
+
+def _model_preference_reasons(
+    theta,
+    feats: list[float],
+    labels: list[str],
+    exclude_patterns: list[str],
+) -> list[str]:
+    n = min(len(feats), getattr(theta, "shape", (0, 0))[0], len(labels))
+    contrib = [(labels[i], float(theta[i, 0] * feats[i])) for i in range(n)]
+    contrib.sort(key=lambda t: t[1], reverse=True)
+
+    top = [name for name, val in contrib if val > 0][:EXPLAIN_TOP_K]
+    contextual = [
+        name
+        for name in top
+        if not name.startswith("Interest match")
+        and not name.startswith("Matches:")
+        and not any(pattern in name for pattern in exclude_patterns)
+    ]
+
+    if not contextual:
+        return []
+
+    pref_text = "Learns you prefer: "
+    max_length = 50
+    combined = " · ".join(contextual)
+    if len(pref_text + combined) <= max_length:
+        return [pref_text + combined]
+
+    reasons = []
+    for i, name in enumerate(contextual):
+        if i == 0:
+            reasons.append(pref_text + name)
+        else:
+            reasons.append("Also prefers: " + name)
+    return reasons
+
+
+def _filter_explanations(reasons: list[str], final_excluded_patterns: list[str]) -> list[str]:
+    seen, out = set(), []
+    for r in reasons:
+        if r in seen:
+            continue
+        r_lower = r.lower()
+        for pattern in final_excluded_patterns:
+            if pattern.startswith("^") and pattern.endswith("$"):
+                if re.match(pattern, r_lower):
+                    break
+            elif pattern in r_lower:
+                break
+        else:
+            out.append(r)
+            seen.add(r)
+    return out
+
+
 def build_explanations_rich(
     *,
     event_title: str,
@@ -610,14 +691,7 @@ def build_explanations_rich(
     reasons: list[str] = []
 
     # (A) Interest-based reasons (unchanged)
-    contribs = []
-    for slug, e_w in event_vec.items():
-        u_w = profile_vec.get(slug, 0.0)
-        c = e_w * u_w
-        if c > 0.08:
-            contribs.append((slug, c))
-    contribs.sort(key=lambda x: x[1], reverse=True)
-    # Removed "Matches: ..." explanation
+    _interest_contributions(event_vec, profile_vec)
 
     # (B) Contextual reasons (unchanged)
     nb_name = _fmt_neighborhood(city, venue_name)
@@ -625,41 +699,23 @@ def build_explanations_rich(
         reasons.append(f"In {nb_name}")
 
     now = datetime.now(timezone.utc)
-    dt = start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc)
-    hrs = (dt - now).total_seconds() / 3600.0
-    if hrs <= 0:
-        reasons.append("Happening now")
-    elif hrs <= 24:
-        reasons.append("Happening today")
-
-    miles = _distance_miles(city, venue_name)
-    # Removed "Short trip" and "Worth the trek" explanations
-    # Removed "Weekend plan" explanation
-
-    # (C) Feedback on interests (unchanged)
-    # Removed "You liked similar events" explanation
+    time_reason = _time_reason(start_at, now)
+    if time_reason:
+        reasons.append(time_reason)
 
     # (D) Model-driven attribution — NOW includes group-type one-hots + scalar prior
     if theta is not None:
         feats = build_features_v2(
             profile_vec,
             event_vec,
-            start_at=dt,
+            start_at=start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc),
             city=city,
             venue_name=venue_name,
             group_type=group_type,                     # include group-type
             fb_grouptype_map=fb_grouptype_map,         # include scalar prior
         )
-        labels = feature_labels_for_v2(dt, city, venue_name)
+        labels = feature_labels_for_v2(start_at if start_at.tzinfo else start_at.replace(tzinfo=timezone.utc), city, venue_name)
 
-        # Guard against any length mismatches
-        n = min(len(feats), getattr(theta, "shape", (0, 0))[0], len(labels))
-        contrib = [(labels[i], float(theta[i, 0] * feats[i])) for i in range(n)]
-        contrib.sort(key=lambda t: t[1], reverse=True)
-
-        top = [name for name, val in contrib if val > 0][:EXPLAIN_TOP_K]
-        # keep contextual + group-type labels; only filter out the generic interest lines
-        # Filter out unwanted explanations
         excluded_patterns = [
             "Interest match",
             "Matches:",
@@ -672,34 +728,13 @@ def build_explanations_rich(
             "Soon (time proximity)",
             "Short trip",
             "Weekend plan",
-            "You liked similar events"
+            "You liked similar events",
         ]
-        contextual = [
-            name for name in top 
-            if not name.startswith("Interest match")
-            and not name.startswith("Matches:")
-            and not any(pattern in name for pattern in excluded_patterns)
-        ]
-        if contextual:
-            # Join with separator, but split if too long to avoid truncation
-            combined = " · ".join(contextual)
-            pref_text = "Learns you prefer: "
-            max_length = 50  # Max length per explanation to avoid truncation
-            
-            if len(pref_text + combined) <= max_length:
-                reasons.append(pref_text + combined)
-            else:
-                # Split into multiple shorter explanations
-                for i, name in enumerate(contextual):
-                    if i == 0:
-                        reasons.append(pref_text + name)
-                    else:
-                        reasons.append("Also prefers: " + name)
 
-    # Final filter to remove any explanations containing unwanted patterns
-    # Use case-insensitive matching and check for partial matches
+        reasons.extend(_model_preference_reasons(theta, feats, labels, excluded_patterns))
+
     final_excluded_patterns = [
-        "matches:",  # Matches: Arts, Matches: Music, etc.
+        "matches:",
         "short trip",
         "weekend plan",
         "you liked similar events",
@@ -709,35 +744,11 @@ def build_explanations_rich(
         "learns you prefer: near (<2mi)",
         "learns you prefer: weekend",
         "learns you prefer: close by (distance)",
-        # Also catch standalone patterns that might appear
-        "^weekend$",  # Exact match for "Weekend" only
-        "^close by \\(distance\\)$",  # Exact match for "Close by (distance)" only
+        "^weekend$",
+        "^close by \\(distance\\)$",
     ]
-    
-    # Dedup and filter
-    seen, out = set(), []
-    for r in reasons:
-        if r not in seen:
-            # Check if reason contains any excluded pattern (case-insensitive)
-            r_lower = r.lower()
-            should_exclude = False
-            
-            for pattern in final_excluded_patterns:
-                if pattern.startswith("^") and pattern.endswith("$"):
-                    # Exact match pattern (regex)
-                    if re.match(pattern, r_lower):
-                        should_exclude = True
-                        break
-                else:
-                    # Substring match
-                    if pattern in r_lower:
-                        should_exclude = True
-                        break
-            
-            if not should_exclude:
-                out.append(r)
-                seen.add(r)
-    return out
+
+    return _filter_explanations(reasons, final_excluded_patterns)
 
 
 def build_explanations(
@@ -849,40 +860,16 @@ def update_bandit_state_from_feedback(
     """
     ensure_bandit_state(profile_id)
 
-    row = run_sql(
-        text("set search_path=app,public; SELECT dim, A, B FROM bandit_state WHERE profile_id = :pid"),
-        {"pid": profile_id},
-    ).mappings().first()
-    if not row:
+    state = _load_bandit_state(profile_id)
+    if state is None:
         return
 
-    # Handle either raw arrays or {"matrix": ...} / {"vector": ...}
-    A_list, B_list = _extract_A_B(row["a"], row["b"])
+    A, B, tgt = state
 
-    # Migrate if feature dimension changed
-    tgt = feature_dim()
-    if len(B_list) != tgt:
-        A_list, B_list = _pad_state(A_list, B_list, tgt)
-
-    A = np.array(A_list, dtype=float)
-    B = np.array(B_list, dtype=float)
-
-    # Load minimal event context (now includes group_type)
-    ev = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            select e.start_at, e.city, e.venue_name, e.group_type
-            from events e
-            where e.id::text = :eid
-            """
-        ),
-        {"eid": event_id},
-    ).mappings().first()
+    ev = _fetch_event_context(event_id)
     if not ev:
         return
 
-    # Build features with new group-type signals
     profile_vec = load_profile_vector(profile_id)
     ev_vec = load_event_interest_matrix([event_id]).get(str(event_id), {})
     fb_grouptype_map = fetch_feedback_grouptype_map(profile_id)
@@ -898,12 +885,9 @@ def update_bandit_state_from_feedback(
     )
     f = np.array(feats, dtype=float).reshape(-1, 1)
 
-    # Reward in [0,1]
     reward = (rating - 1) / 4.0
 
-    # LinUCB update
-    A_new = A + f @ f.T
-    B_new = B + (reward * f.flatten())
+    A_new, B_new = _linucb_update(A, B, f, reward)
 
     run_sql(
         text(
@@ -916,6 +900,46 @@ def update_bandit_state_from_feedback(
         ),
         {"dim": tgt, "A": json.dumps(A_new.tolist()), "B": json.dumps(B_new.tolist()), "pid": profile_id},
     )
+
+
+def _load_bandit_state(profile_id: UUID) -> tuple[np.ndarray, np.ndarray, int] | None:
+    row = run_sql(
+        text("set search_path=app,public; SELECT dim, A, B FROM bandit_state WHERE profile_id = :pid"),
+        {"pid": profile_id},
+    ).mappings().first()
+    if not row:
+        return
+
+    A_list, B_list = _extract_A_B(row["a"], row["b"])
+
+    tgt = feature_dim()
+    if len(B_list) != tgt:
+        A_list, B_list = _pad_state(A_list, B_list, tgt)
+
+    A = np.array(A_list, dtype=float)
+    B = np.array(B_list, dtype=float)
+    return A, B, tgt
+
+
+def _fetch_event_context(event_id: str):
+    ev = run_sql(
+        text(
+            """
+            set search_path=app,public;
+            select e.start_at, e.city, e.venue_name, e.group_type
+            from events e
+            where e.id::text = :eid
+            """
+        ),
+        {"eid": event_id},
+    ).mappings().first()
+    return ev
+
+
+def _linucb_update(A: np.ndarray, B: np.ndarray, f: np.ndarray, reward: float) -> tuple[np.ndarray, np.ndarray]:
+    A_new = A + f @ f.T
+    B_new = B + (reward * f.flatten())
+    return A_new, B_new
 
 
 
