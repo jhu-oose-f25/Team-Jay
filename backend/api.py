@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text, bindparam
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
+from dataclasses import dataclass
 import json
 import logging
 import time
@@ -418,6 +419,113 @@ FRIENDS_FILTER_SQL = """
     )
 )
 """
+
+
+@dataclass
+class EventFilterContext:
+    """Parsed and normalized filters for list_events queries."""
+    now: datetime
+    search_term: Optional[str]
+    category_list: List[str]
+    noise_level_list: List[str]
+    group_type_list: List[str]
+    date_start: Optional[datetime]
+    date_end: Optional[datetime]
+
+
+def _parse_event_filter_context(
+    categories: Optional[str],
+    noise_levels: Optional[str],
+    group_types: Optional[str],
+    q: Optional[str],
+    date_start: Optional[str],
+    date_end: Optional[str],
+) -> EventFilterContext:
+    now = datetime.now(timezone.utc)
+    category_list = [cat.strip() for cat in categories.split(",") if cat.strip()] if categories else []
+    noise_level_list = [nl.strip().lower() for nl in noise_levels.split(",") if nl.strip()] if noise_levels else []
+    group_type_list = [gt.strip().lower() for gt in group_types.split(",") if gt.strip()] if group_types else []
+    search_term = q.strip() if q and q.strip() else None
+
+    def _parse_date(value: Optional[str], label: str) -> Optional[datetime]:
+        if not value:
+            return None
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return _as_aware_utc(dt)
+        except Exception as exc:
+            logger.warning(f"Invalid {label} format: {value}, error: {exc}")
+            return None
+
+    return EventFilterContext(
+        now=now,
+        search_term=search_term,
+        category_list=category_list,
+        noise_level_list=noise_level_list,
+        group_type_list=group_type_list,
+        date_start=_parse_date(date_start, "date_start"),
+        date_end=_parse_date(date_end, "date_end"),
+    )
+
+
+def _build_event_filter_conditions(
+    filters: EventFilterContext,
+    *,
+    profile_id: Optional[UUID],
+    bookmarked_only: bool,
+    friends_only: bool,
+) -> tuple[List[str], Dict[str, Any], str, bool]:
+    conditions = ["e.start_at > :now"]
+    params: Dict[str, Any] = {"now": filters.now}
+    bookmark_join = ""
+
+    if bookmarked_only:
+        if not profile_id:
+            raise HTTPException(status_code=400, detail="profile_id is required when bookmarked_only is True")
+        bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
+        params["profile_id"] = profile_id
+
+    if friends_only:
+        if not profile_id:
+            raise HTTPException(status_code=400, detail="profile_id is required when friends_only is True")
+        params["profile_id"] = profile_id
+        conditions.append(FRIENDS_FILTER_SQL)
+
+    if filters.search_term:
+        conditions.append(
+            "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
+            "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
+            "e.city ILIKE :search_term)"
+        )
+        params["search_term"] = f"%{filters.search_term}%"
+
+    if filters.date_start:
+        conditions.append("e.end_at >= :date_start")
+        params["date_start"] = filters.date_start
+    if filters.date_end:
+        conditions.append("e.start_at <= :date_end")
+        params["date_end"] = filters.date_end
+
+    needs_category_join = bool(filters.category_list)
+    if filters.category_list:
+        category_conditions = " OR ".join([f"c.name ILIKE :cat{i}" for i in range(len(filters.category_list))])
+        conditions.append(f"({category_conditions})")
+        for i, cat in enumerate(filters.category_list):
+            params[f"cat{i}"] = f"%{cat}%"
+
+    if filters.noise_level_list:
+        noise_conditions = " OR ".join([f"e.noise_level = :noise{i}" for i in range(len(filters.noise_level_list))])
+        conditions.append(f"({noise_conditions})")
+        for i, nl in enumerate(filters.noise_level_list):
+            params[f"noise{i}"] = nl
+
+    if filters.group_type_list:
+        group_conditions = " OR ".join([f"e.group_type = :group{i}" for i in range(len(filters.group_type_list))])
+        conditions.append(f"({group_conditions})")
+        for i, gt in enumerate(filters.group_type_list):
+            params[f"group{i}"] = gt
+
+    return conditions, params, bookmark_join, needs_category_join
 
 
 class EventsResponse(BaseModel):
@@ -850,142 +958,36 @@ def list_events(
     if friends_only and not profile_id:
         raise HTTPException(status_code=400, detail="profile_id is required when friends_only is True")
 
-    def _as_aware_utc(dt: datetime) -> datetime:
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    filters_ctx = _parse_event_filter_context(
+        categories=categories,
+        noise_levels=noise_levels,
+        group_types=group_types,
+        q=q,
+        date_start=date_start,
+        date_end=date_end,
+    )
+    conditions, base_params, bookmark_join, needs_category_join = _build_event_filter_conditions(
+        filters_ctx,
+        profile_id=profile_id,
+        bookmarked_only=bookmarked_only,
+        friends_only=friends_only,
+    )
+    where_sql = " AND ".join(conditions)
 
     logger.info(f"Fetching real events from database - page {page}, size {page_size}")
-    now = datetime.now(timezone.utc)
-    
-    # Parse date filters
-    date_start_dt = None
-    date_end_dt = None
-    if date_start:
-        try:
-            date_start_dt = datetime.fromisoformat(date_start.replace('Z', '+00:00'))
-            if date_start_dt.tzinfo is None:
-                date_start_dt = date_start_dt.replace(tzinfo=timezone.utc)
-        except Exception as e:
-            logger.warning(f"Invalid date_start format: {date_start}, error: {e}")
-    
-    if date_end:
-        try:
-            date_end_dt = datetime.fromisoformat(date_end.replace('Z', '+00:00'))
-            if date_end_dt.tzinfo is None:
-                date_end_dt = date_end_dt.replace(tzinfo=timezone.utc)
-        except Exception as e:
-            logger.warning(f"Invalid date_end format: {date_end}, error: {e}")
-    
-    # Parse categories (comma-separated)
-    category_list = []
-    if categories:
-        category_list = [cat.strip() for cat in categories.split(',') if cat.strip()]
-    
-    # Parse noise levels (comma-separated)
-    noise_level_list = []
-    if noise_levels:
-        noise_level_list = [nl.strip().lower() for nl in noise_levels.split(',') if nl.strip()]
-    
-    group_type_list = []
-    if group_types:
-        group_type_list = [gt.strip().lower() for gt in group_types.split(',') if gt.strip()]
-    
-    # Parse search query
-    search_query = q.strip() if q else None
 
     with engine.connect() as conn:
-        # Build total count query with optional category and noise level filters
-        where_conditions = ["e.start_at > :now"]
-        count_params = {"now": now}
-        
-        # Add search filter (search in title, venue_name, organizer_name)
-        if search_query:
-            where_conditions.append(
-                "(e.title ILIKE :search OR e.venue_name ILIKE :search OR e.organizer_name ILIKE :search)"
-            )
-            count_params["search"] = f"%{search_query}%"
-        
-        # Add bookmark filter
-        if bookmarked_only:
-            if not profile_id:
-                raise HTTPException(status_code=400, detail="profile_id is required when bookmarked_only is True")
-            where_conditions.append("b.profile_id = :profile_id")
-            count_params["profile_id"] = profile_id
-        if friends_only:
-            where_conditions.append(FRIENDS_FILTER_SQL)
-            count_params["profile_id"] = profile_id
-        
-        # Add date range filters
-        if date_start_dt:
-            where_conditions.append("e.end_at >= :date_start")
-            count_params["date_start"] = date_start_dt
-        if date_end_dt:
-            where_conditions.append("e.start_at <= :date_end")
-            count_params["date_end"] = date_end_dt
-        
-        if category_list:
-            # Build OR conditions for multiple categories (partial match)
-            category_conditions = " OR ".join([
-                f"c.name ILIKE :cat{i}" for i in range(len(category_list))
-            ])
-            where_conditions.append(f"({category_conditions})")
-            for i, cat in enumerate(category_list):
-                count_params[f"cat{i}"] = f"%{cat}%"
-        
-        if noise_level_list:
-            # Build OR conditions for multiple noise levels
-            noise_conditions = " OR ".join([
-                f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
-            ])
-            where_conditions.append(f"({noise_conditions})")
-            for i, nl in enumerate(noise_level_list):
-                count_params[f"noise{i}"] = nl
-        
-        if group_type_list:
-            # Build OR conditions for multiple group types
-            group_conditions = " OR ".join([
-                f"e.group_type = :group{i}" for i in range(len(group_type_list))
-            ])
-            where_conditions.append(f"({group_conditions})")
-            for i, gt in enumerate(group_type_list):
-                count_params[f"group{i}"] = gt
-        
-        # Add search filter
-        if q and q.strip():
-            search_term = q.strip()
-            where_conditions.append(
-                "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
-                "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
-                "e.city ILIKE :search_term)"
-            )
-            count_params["search_term"] = f"%{search_term}%"
-        
-        # Build final count SQL with bookmark join if needed
-        bookmark_join = ""
-        if bookmarked_only:
-            bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
-        
-        if category_list or bookmarked_only:
-            count_sql = f"""
-                set search_path=app,public; 
-                SELECT COUNT(*) 
-                FROM events e
-                {bookmark_join}
-                LEFT JOIN categories c ON c.id = e.category_id
-                WHERE {' AND '.join(where_conditions)}
-            """
-        else:
-            count_sql = f"""
-                set search_path=app,public; 
-                SELECT COUNT(*) 
-                FROM events e
-                {bookmark_join}
-                WHERE {' AND '.join(where_conditions)}
-            """
-        
-        total_count = conn.execute(
-            text(count_sql),
-            count_params,
-        ).scalar_one()
+        category_join = "LEFT JOIN categories c ON c.id = e.category_id" if needs_category_join else ""
+        count_joins = " ".join(part for part in [bookmark_join, category_join] if part)
+        count_sql = f"""
+            set search_path=app,public; 
+            SELECT COUNT(*) 
+            FROM events e
+            {count_joins}
+            WHERE {where_sql}
+        """
+
+        total_count = conn.execute(text(count_sql), base_params).scalar_one()
 
         # -------------------------------
         # Non-score ordering (DB handles it)
@@ -1004,70 +1006,13 @@ def list_events(
             else:
                 order_clause = "ORDER BY e.start_at ASC"
 
-            # Build filter conditions for categories and noise levels
-            filters = []
-            params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
-            
-            # Add search filter
-            if search_query:
-                filters.append("(e.title ILIKE :search OR e.venue_name ILIKE :search OR e.organizer_name ILIKE :search)")
-                params["search"] = f"%{search_query}%"
-            
-            # Add bookmark filter
-            bookmark_join = ""
-            if bookmarked_only:
-                bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
-                filters.append("b.profile_id = :profile_id")
-                params["profile_id"] = profile_id
-            if friends_only:
-                filters.append(FRIENDS_FILTER_SQL)
-                params["profile_id"] = profile_id
-            
-            # Add date range filters
-            if date_start_dt:
-                filters.append("e.end_at >= :date_start")
-                params["date_start"] = date_start_dt
-            if date_end_dt:
-                filters.append("e.start_at <= :date_end")
-                params["date_end"] = date_end_dt
-            
-            if category_list:
-                category_conditions = " OR ".join([
-                    f"c.name ILIKE :cat{i}" for i in range(len(category_list))
-                ])
-                filters.append(f"({category_conditions})")
-                for i, cat in enumerate(category_list):
-                    params[f"cat{i}"] = f"%{cat}%"
-            
-            if noise_level_list:
-                noise_conditions = " OR ".join([
-                    f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
-                ])
-                filters.append(f"({noise_conditions})")
-                for i, nl in enumerate(noise_level_list):
-                    params[f"noise{i}"] = nl
-            
-            if group_type_list:
-                group_conditions = " OR ".join([
-                    f"e.group_type = :group{i}" for i in range(len(group_type_list))
-                ])
-                filters.append(f"({group_conditions})")
-                for i, gt in enumerate(group_type_list):
-                    params[f"group{i}"] = gt
-            
-            # Add search filter
-            if q and q.strip():
-                search_term = q.strip()
-                filters.append(
-                    "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
-                    "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
-                    "e.city ILIKE :search_term)"
-                )
-                params["search_term"] = f"%{search_term}%"
-            
-            filter_clause = ""
-            if filters:
-                filter_clause = "AND " + " AND ".join(filters)
+            params = {
+                **base_params,
+                "limit": page_size,
+                "offset": (page - 1) * page_size,
+                "lat": lat,
+                "lon": lon,
+            }
             
             sql = f"""
             set search_path=app,public;
@@ -1091,7 +1036,7 @@ def list_events(
             FROM events e
             {bookmark_join}
             LEFT JOIN categories c ON c.id = e.category_id
-            WHERE e.start_at > :now {filter_clause}
+            WHERE {where_sql}
             {order_clause}
             LIMIT :limit OFFSET :offset
             """
@@ -1167,69 +1112,7 @@ def list_events(
         candidate_limit = min(500, max(200, page_size * 10))
         
         # Build filter conditions for categories and noise levels
-        score_filters = []
-        base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
-        
-        # Add search filter
-        if search_query:
-            score_filters.append("(e.title ILIKE :search OR e.venue_name ILIKE :search OR e.organizer_name ILIKE :search)")
-            base_params["search"] = f"%{search_query}%"
-        
-        # Add bookmark filter
-        score_bookmark_join = ""
-        if bookmarked_only:
-            score_bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
-            score_filters.append("b.profile_id = :profile_id")
-            base_params["profile_id"] = profile_id
-        if friends_only:
-            score_filters.append(FRIENDS_FILTER_SQL)
-            base_params["profile_id"] = profile_id
-        
-        # Add date range filters
-        if date_start_dt:
-            score_filters.append("e.end_at >= :date_start")
-            base_params["date_start"] = date_start_dt
-        if date_end_dt:
-            score_filters.append("e.start_at <= :date_end")
-            base_params["date_end"] = date_end_dt
-        
-        if category_list:
-            category_conditions = " OR ".join([
-                f"c.name ILIKE :cat{i}" for i in range(len(category_list))
-            ])
-            score_filters.append(f"({category_conditions})")
-            for i, cat in enumerate(category_list):
-                base_params[f"cat{i}"] = f"%{cat}%"
-        
-        if noise_level_list:
-            noise_conditions = " OR ".join([
-                f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
-            ])
-            score_filters.append(f"({noise_conditions})")
-            for i, nl in enumerate(noise_level_list):
-                base_params[f"noise{i}"] = nl
-        
-        if group_type_list:
-            group_conditions = " OR ".join([
-                f"e.group_type = :group{i}" for i in range(len(group_type_list))
-            ])
-            score_filters.append(f"({group_conditions})")
-            for i, gt in enumerate(group_type_list):
-                base_params[f"group{i}"] = gt
-        
-        # Add search filter
-        if q and q.strip():
-            search_term = q.strip()
-            score_filters.append(
-                "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
-                "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
-                "e.city ILIKE :search_term)"
-            )
-            base_params["search_term"] = f"%{search_term}%"
-        
-        filter_clause = ""
-        if score_filters:
-            filter_clause = "AND " + " AND ".join(score_filters)
+        base_score_params = {**base_params, "limit": candidate_limit, "lat": lat, "lon": lon}
         
         base_sql = f"""
         set search_path=app,public;
@@ -1239,9 +1122,9 @@ def list_events(
             CASE
                 WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
                     CAST(6371 * acos(
-                        cos(radians(39.3299013)) * cos(radians(e.lat)) * 
-                        cos(radians(e.lon) - radians(-76.6230926)) + 
-                        sin(radians(39.3299013)) * sin(radians(e.lat))
+                        cos(radians(:lat)) * cos(radians(e.lat)) * 
+                        cos(radians(e.lon) - radians(:lon)) + 
+                        sin(radians(:lat)) * sin(radians(e.lat))
                     ) * 0.621371 AS DECIMAL(10,1))
                 WHEN e.city = 'Baltimore' THEN 0.5
                 WHEN e.city ILIKE '%towson%' THEN 5.2
@@ -1251,16 +1134,16 @@ def list_events(
                 ELSE 5.0
             END AS distance_mi
         FROM events e
-        {score_bookmark_join}
+        {bookmark_join}
         LEFT JOIN categories c ON c.id = e.category_id
-        WHERE e.start_at > :now {filter_clause}
+        WHERE {where_sql}
         ORDER BY e.start_at ASC, e.provider ASC
         LIMIT :limit
         """
         
         rows = conn.execute(
             text(base_sql),
-            base_params,
+            base_score_params,
         ).mappings().all()
 
         if not rows:
@@ -1284,6 +1167,7 @@ def list_events(
         fb_interest_map: Dict[str, float] = fetch_feedback_interest_map(profile_id) if profile_id else {}
         fb_grouptype_map: Dict[str, float] = fetch_feedback_grouptype_map(profile_id) if profile_id else {}
 
+        now = filters_ctx.now
         scored: List[EventOut] = []
         for r in rows:
             eid = str(r["id"])
@@ -1376,7 +1260,7 @@ def list_events(
         page_items = scored[start:end]
 
         # Use filtered count if we filtered by categories
-        filtered_total = len(scored) if category_list else total_count
+        filtered_total = len(scored) if filters_ctx.category_list else total_count
         total_pages = (filtered_total + page_size - 1) // page_size
         return EventsResponse(
             items=page_items,
