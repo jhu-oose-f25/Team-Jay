@@ -12,6 +12,8 @@ Category mapper also was simple and readable code with very low complexity.
 Refactored backend/classify.py to DRY the LLM call/retry/fallback logic via LLMCallConfig and _call_llm_with_backoff; category and noise-level Ollama callers now use the shared helper with minimal parsing callbacks.
 This centralizes chat-generate fallback, retry handling, and heuristic fallback, reducing duplicated code paths across classifiers.
 
+Run_ingest is clear and simple. It doesn't seem to need changes.
+
 
 
 
