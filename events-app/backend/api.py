@@ -528,147 +528,6 @@ def _build_event_filter_conditions(
     return conditions, params, bookmark_join, needs_category_join
 
 
-@dataclass
-class CombinedSearchContext:
-    """Parsed inputs and SQL fragments for the combined search endpoint."""
-    use_text: bool
-    use_geo: bool
-    sort: str
-    where_clauses: List[str]
-    params: Dict[str, Any]
-    score_expr: str
-    distance_expr: str
-    filters_applied: Dict[str, Any]
-
-
-def _parse_iso_date(value: Optional[str]) -> Optional[datetime]:
-    if not value:
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return _as_aware_utc(dt)
-    except Exception as exc:
-        logger.warning(f"Invalid date format: {value}, error: {exc}")
-        return None
-
-
-def _build_combined_search_context(
-    q: Optional[str],
-    lat: Optional[float],
-    lon: Optional[float],
-    radius: Optional[int],
-    start: Optional[str],
-    end: Optional[str],
-    sort: Optional[str],
-) -> CombinedSearchContext:
-    q_text = (q or "").strip()
-    use_text = len(q_text) >= 2
-    use_geo = lat is not None and lon is not None and radius is not None
-
-    selected_sort = sort
-    if selected_sort is None:
-        selected_sort = "relevance" if use_text else "distance" if use_geo else "time"
-    if selected_sort == "distance" and not use_geo:
-        selected_sort = "time"
-    if selected_sort == "relevance" and not use_text:
-        selected_sort = "time"
-
-    where_clauses = ["e.start_at > :now"]
-    params: Dict[str, Any] = {"now": datetime.now(timezone.utc)}
-    filters_applied: Dict[str, Any] = {}
-
-    score_expr = "NULL"
-    if use_text:
-        where_clauses.append("(e.title ILIKE :q_pattern OR e.description ILIKE :q_pattern)")
-        params["q_text"] = q_text
-        params["q_pattern"] = f"%{q_text}%"
-        score_expr = "GREATEST(similarity(e.title, :q_text), similarity(e.description, :q_text))"
-        filters_applied["q"] = q_text
-
-    start_dt = _parse_iso_date(start)
-    end_dt = _parse_iso_date(end)
-    if start_dt and end_dt:
-        where_clauses.append("(e.end_at >= :range_start AND e.start_at <= :range_end)")
-        params["range_start"] = start_dt
-        params["range_end"] = end_dt
-    elif start_dt:
-        where_clauses.append("e.end_at >= :range_start")
-        params["range_start"] = start_dt
-    elif end_dt:
-        where_clauses.append("e.start_at <= :range_end")
-        params["range_end"] = end_dt
-    if start or end:
-        filters_applied["date_range"] = {"start": start, "end": end}
-
-    distance_expr = "NULL"
-    if use_geo:
-        where_clauses.append(
-            "e.geom IS NOT NULL AND ST_DWithin(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), :radius)"
-        )
-        params.update({"lat": lat, "lon": lon, "radius": radius})
-        distance_expr = "ST_Distance(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326))"
-        filters_applied["location"] = {"lat": lat, "lon": lon, "radius_m": radius}
-
-    return CombinedSearchContext(
-        use_text=use_text,
-        use_geo=use_geo,
-        sort=selected_sort,
-        where_clauses=where_clauses,
-        params=params,
-        score_expr=score_expr,
-        distance_expr=distance_expr,
-        filters_applied=filters_applied,
-    )
-
-
-def _combined_rows_to_items(rows) -> List[CombinedSearchEventOut]:
-    items = []
-    for r in rows:
-        items.append(
-            CombinedSearchEventOut(
-                id=str(r["id"]),
-                title=r["title"],
-                description=r.get("description"),
-                start_time=r["start_time"],
-                end_time=r.get("end_time"),
-                venue_name=r.get("venue_name"),
-                city=r.get("city"),
-                state=r.get("state"),
-                lat=float(r["lat"]) if r["lat"] is not None else None,
-                lon=float(r["lon"]) if r["lon"] is not None else None,
-                formatted_address=r.get("formatted_address", "").strip() or None,
-                category=r.get("category"),
-                provider=r.get("provider"),
-                score=float(r["score"]) if r["score"] is not None else None,
-                distance_m=float(r["distance_m"]) if r["distance_m"] is not None else None,
-            )
-        )
-    return items
-
-
-def _nearby_rows_to_items(rows) -> List[NearbyEventOut]:
-    items = []
-    for r in rows:
-        items.append(
-            NearbyEventOut(
-                id=str(r["id"]),
-                title=r["title"],
-                description=r.get("description"),
-                start_time=r["start_time"],
-                end_time=r.get("end_time"),
-                venue_name=r.get("venue_name"),
-                city=r.get("city"),
-                state=r.get("state"),
-                lat=float(r["lat"]) if r["lat"] is not None else None,
-                lon=float(r["lon"]) if r["lon"] is not None else None,
-                distance_m=float(r["distance_m"]),
-                category=r.get("category"),
-                provider=r.get("provider"),
-            )
-        )
-    return items
-
-
 class EventsResponse(BaseModel):
     items: List[EventOut]
     total: int
@@ -1526,16 +1385,80 @@ def search_events_combined(
     """
     try:
         start_time = datetime.now(timezone.utc)
-        ctx = _build_combined_search_context(q, lat, lon, radius, start, end, sort)
-
+        
+        # Normalize text query
+        q_text = (q or "").strip()
+        use_text = len(q_text) >= 2
+        
+        # Determine if geo filter is active
+        use_geo = lat is not None and lon is not None and radius is not None
+        
+        # Auto-select sort if not specified
+        if sort is None:
+            if use_text:
+                sort = "relevance"
+            elif use_geo:
+                sort = "distance"
+            else:
+                sort = "time"
+        
+        # Fallback if sort doesn't match available data
+        if sort == "distance" and not use_geo:
+            sort = "time"
+        if sort == "relevance" and not use_text:
+            sort = "time"
+        
+        # Build WHERE clauses
+        where_clauses = ["e.start_at > :now"]  # Future events only
+        params: Dict[str, Any] = {"now": datetime.now(timezone.utc)}
+        
+        # Text filter
+        score_expr = "NULL"
+        if use_text:
+            where_clauses.append("(e.title ILIKE :q_pattern OR e.description ILIKE :q_pattern)")
+            params["q_text"] = q_text
+            params["q_pattern"] = f"%{q_text}%"
+            score_expr = "GREATEST(similarity(e.title, :q_text), similarity(e.description, :q_text))"
+        
+        # Date range filter (overlaps logic)
+        if start or end:
+            start_dt = datetime.fromisoformat(start.replace('Z', '+00:00')) if start else None
+            end_dt = datetime.fromisoformat(end.replace('Z', '+00:00')) if end else None
+            
+            if start_dt and end_dt:
+                # Both bounds: event overlaps [start, end]
+                where_clauses.append("(e.end_at >= :range_start AND e.start_at <= :range_end)")
+                params["range_start"] = start_dt
+                params["range_end"] = end_dt
+            elif start_dt:
+                # Only start: event ends after start
+                where_clauses.append("e.end_at >= :range_start")
+                params["range_start"] = start_dt
+            elif end_dt:
+                # Only end: event starts before end
+                where_clauses.append("e.start_at <= :range_end")
+                params["range_end"] = end_dt
+        
+        # Geo filter
+        distance_expr = "NULL"
+        if use_geo:
+            where_clauses.append(
+                "e.geom IS NOT NULL AND ST_DWithin(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), :radius)"
+            )
+            params["lat"] = lat
+            params["lon"] = lon
+            params["radius"] = radius
+            distance_expr = "ST_Distance(e.geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326))"
+        
+        # Build ORDER BY
         order_parts = []
-        if ctx.sort == "distance" and ctx.use_geo:
+        if sort == "distance" and use_geo:
             order_parts.append("distance_m ASC")
-        elif ctx.sort == "relevance" and ctx.use_text:
+        elif sort == "relevance" and use_text:
             order_parts.append("score DESC")
         order_parts.append("e.start_at ASC")  # Always have a tie-breaker
-
-        params = {**ctx.params, "limit": limit, "offset": offset}
+        
+        # Build final SQL
         sql = text(f"""
             set search_path=app,public;
             SELECT 
@@ -1555,34 +1478,67 @@ def search_events_combined(
                  COALESCE(e.state, '') || ' ' || COALESCE(e.postal_code, '')) AS formatted_address,
                 c.name AS category,
                 e.provider,
-                {ctx.score_expr} AS score,
-                {ctx.distance_expr} AS distance_m
+                {score_expr} AS score,
+                {distance_expr} AS distance_m
             FROM events e
             LEFT JOIN categories c ON c.id = e.category_id
-            WHERE {' AND '.join(ctx.where_clauses)}
+            WHERE {' AND '.join(where_clauses)}
             ORDER BY {', '.join(order_parts)}
             LIMIT :limit OFFSET :offset
         """)
-
+        
+        params["limit"] = limit
+        params["offset"] = offset
+        
+        # Execute query and fetch all rows while connection is open
         with engine.begin() as conn:
             result = conn.execution_options(stream_results=False).execute(sql, params)
             all_rows = result.fetchall()
             rows = [dict(row._mapping) for row in all_rows]
-
-        items = _combined_rows_to_items(rows)
+        
+        # Build response
+        items = [
+            CombinedSearchEventOut(
+                id=str(r["id"]),
+                title=r["title"],
+                description=r.get("description"),
+                start_time=r["start_time"],
+                end_time=r.get("end_time"),
+                venue_name=r.get("venue_name"),
+                city=r.get("city"),
+                state=r.get("state"),
+                lat=float(r["lat"]) if r["lat"] is not None else None,
+                lon=float(r["lon"]) if r["lon"] is not None else None,
+                formatted_address=r.get("formatted_address", "").strip() or None,
+                category=r.get("category"),
+                provider=r.get("provider"),
+                score=float(r["score"]) if r["score"] is not None else None,
+                distance_m=float(r["distance_m"]) if r["distance_m"] is not None else None,
+            )
+            for r in rows
+        ]
         
         duration_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
-
+        
+        # Build filters summary
+        filters_applied = {}
+        if use_text:
+            filters_applied["q"] = q_text
+        if use_geo:
+            filters_applied["location"] = {"lat": lat, "lon": lon, "radius_m": radius}
+        if start or end:
+            filters_applied["date_range"] = {"start": start, "end": end}
+        
         logger.info(
             f"Combined search returned {len(items)} results in {duration_ms:.2f}ms "
-            f"(filters: {list(ctx.filters_applied.keys())}, sort: {ctx.sort})"
+            f"(filters: {list(filters_applied.keys())}, sort: {sort})"
         )
         
         return CombinedSearchResponse(
             items=items,
             count=len(items),
-            filters=ctx.filters_applied,
-            sort=ctx.sort,
+            filters=filters_applied,
+            sort=sort,
             latency_ms=round(duration_ms, 2),
         )
         
@@ -1667,7 +1623,25 @@ def search_nearby_events(
             }
         ).mappings().all()
         
-        items = _nearby_rows_to_items(rows)
+        # Build response
+        items = [
+            NearbyEventOut(
+                id=str(r["id"]),
+                title=r["title"],
+                description=r.get("description"),
+                start_time=r["start_time"],
+                end_time=r.get("end_time"),
+                venue_name=r.get("venue_name"),
+                city=r.get("city"),
+                state=r.get("state"),
+                lat=float(r["lat"]) if r["lat"] is not None else None,
+                lon=float(r["lon"]) if r["lon"] is not None else None,
+                distance_m=float(r["distance_m"]),
+                category=r.get("category"),
+                provider=r.get("provider"),
+            )
+            for r in rows
+        ]
         
         duration_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
         logger.info(
@@ -1917,46 +1891,6 @@ def update_profile(
         raise HTTPException(status_code=500, detail=f"Failed to update profile: {str(e)}")
 
 
-def _determine_email(profile_data: ProfileCreate, profile_id: UUID) -> str:
-    return profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
-
-
-def _generate_username_from_email(email: str, profile_id: UUID, desired_username: Optional[str]) -> str:
-    if desired_username:
-        return desired_username
-    if email and "@" in email and not email.startswith("user_"):
-        base_username = email.split("@")[0].replace(".", "_").replace("-", "_")[:50]
-        return base_username or f"user_{str(profile_id)[:8]}"
-    return f"user_{str(profile_id)[:8]}"
-
-
-def _ensure_unique_username(username: str) -> str:
-    existing_username = run_sql(
-        text("set search_path=app,public; SELECT username FROM profiles WHERE username = :username LIMIT 1"),
-        {"username": username},
-    ).fetchone()
-    if existing_username:
-        return f"{username}_{str(uuid4())[:8]}"
-    return username
-
-
-def _init_bandit_state(profile_id: UUID) -> None:
-    dim = feature_dim()
-    identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
-    zero_vector = [0.0] * dim
-    run_sql(
-        text(
-            """
-            set search_path=app,public;
-            INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
-            VALUES (:profile_id, :dim, :a, :b, now())
-            ON CONFLICT (profile_id) DO NOTHING
-            """
-        ),
-        {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
-    )
-
-
 @app.post("/profiles", response_model=ProfileResponse, status_code=201, tags=["Profiles"])
 def create_profile(
     profile_data: ProfileCreate,
@@ -1977,7 +1911,7 @@ def create_profile(
 
     profile_id = uuid4()
     user_id = profile_data.user_id if profile_data.user_id else uuid4()
-    email = _determine_email(profile_data, profile_id)
+    email = profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
     
     # Check if email already exists (for login scenario)
     existing_profile = run_sql(
@@ -1989,9 +1923,28 @@ def create_profile(
         # Profile already exists with this email, return existing profile
         return ProfileResponse(id=str(existing_profile["id"]))
     
-    username = _ensure_unique_username(
-        _generate_username_from_email(email, profile_id, profile_data.username)
-    )
+    # Generate username if not provided
+    # Database requires username to be NOT NULL
+    username = profile_data.username
+    if not username:
+        # Generate a unique username from email or use a default
+        if email and email != f"user_{profile_id}@placeholder.com":
+            # Extract username from email (before @)
+            base_username = email.split('@')[0].replace('.', '_').replace('-', '_')[:50]
+            username = base_username
+        else:
+            username = f"user_{str(profile_id)[:8]}"
+    
+    # Ensure username is unique by appending a suffix if needed
+    # Check if username already exists
+    existing_username = run_sql(
+        text("set search_path=app,public; SELECT username FROM profiles WHERE username = :username LIMIT 1"),
+        {"username": username},
+    ).fetchone()
+    
+    if existing_username:
+        # Append a random suffix to make it unique
+        username = f"{username}_{str(uuid4())[:8]}"
 
     try:
         # Insert profile
@@ -2082,85 +2035,6 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
         raise HTTPException(status_code=500, detail=f"Failed to fetch interests: {str(e)}")
 
 
-def _resolve_interest_ids(preferences: InterestPreferencesUpdate) -> list[tuple[UUID, float]]:
-    resolved: list[tuple[UUID, float]] = []
-    for item in preferences.items:
-        resolved_id = None
-        identifier = None
-
-        if item.id:
-            identifier = str(item.id)
-            rows = run_sql(
-                text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
-                {"id": item.id},
-            ).fetchall()
-            if rows:
-                resolved_id = rows[0][0]
-
-        slug_value = (item.slug or "").strip() if item.slug is not None else None
-        if resolved_id is None and slug_value:
-            identifier = slug_value
-            rows = run_sql(
-                text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
-                {"slug": slug_value},
-            ).fetchall()
-            if rows:
-                resolved_id = rows[0][0]
-
-        if resolved_id is None:
-            if identifier is None:
-                raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
-            raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
-
-        weight = max(0.0, min(1.0, item.weight))
-        resolved.append((resolved_id, weight))
-    return resolved
-
-
-def _apply_interest_preferences(conn, effective_profile_id: UUID, resolved: list[tuple[UUID, float]], replace: bool) -> None:
-    if replace:
-        conn.execute(
-            text("""
-                set search_path=app,public;
-                DELETE FROM user_interests WHERE profile_id = :pid
-            """),
-            {"pid": effective_profile_id},
-        )
-        for interest_id, weight in resolved:
-            if weight > 0.0:
-                conn.execute(
-                    text("""
-                        set search_path=app,public;
-                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-                        ON CONFLICT (profile_id, interest_id)
-                        DO UPDATE SET weight = EXCLUDED.weight
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
-                )
-    else:
-        for interest_id, weight in resolved:
-            if weight <= 0.0:
-                conn.execute(
-                    text("""
-                        set search_path=app,public;
-                        DELETE FROM user_interests
-                        WHERE profile_id = :pid AND interest_id = :iid
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id},
-                )
-            else:
-                conn.execute(
-                    text("""
-                        set search_path=app,public;
-                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
-                        VALUES (gen_random_uuid(), :pid, :iid, :w, now())
-                        ON CONFLICT (profile_id, interest_id)
-                        DO UPDATE SET weight = EXCLUDED.weight
-                    """),
-                    {"pid": effective_profile_id, "iid": interest_id, "w": weight},
-                )
-
 
 @app.put("/profiles/{profile_id}/interests", status_code=200, tags=["Profiles", "Interests"])
 def update_profile_interests(
@@ -2186,12 +2060,88 @@ def update_profile_interests(
     if not profile_rows:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
 
-    resolved = _resolve_interest_ids(preferences)
+    # Resolve incoming interests to IDs
+    resolved: list[tuple[UUID, float]] = []
+    for item in preferences.items:
+        resolved_id = None
+        identifier = None
+
+        # Prefer explicit ID when provided
+        if item.id:
+            identifier = str(item.id)
+            rows = run_sql(
+                text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
+                {"id": item.id},
+            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
+            if rows:
+                resolved_id = rows[0][0]
+
+        slug_value = (item.slug or "").strip() if item.slug is not None else None
+        if resolved_id is None and slug_value:
+            identifier = slug_value
+            rows = run_sql(
+                text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
+                {"slug": slug_value},
+            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
+            if rows:
+                resolved_id = rows[0][0]
+
+        if resolved_id is None:
+            if identifier is None:
+                raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
+            raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
+
+        weight = max(0.0, min(1.0, item.weight))
+        resolved.append((resolved_id, weight))
 
     # Use a transaction to ensure atomicity when updating multiple interests
     try:
         with engine.begin() as conn:
-            _apply_interest_preferences(conn, effective_profile_id, resolved, replace)
+            if replace:
+                # Replace mode: clear everything, then reinsert only >0 weights
+                conn.execute(
+                    text("""
+                        set search_path=app,public;
+                        DELETE FROM user_interests WHERE profile_id = :pid
+                    """),
+                    {"pid": effective_profile_id},
+                )
+                # Insert the current selection
+                for interest_id, weight in resolved:
+                    if weight > 0.0:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                                VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                                ON CONFLICT (profile_id, interest_id)
+                                DO UPDATE SET weight = EXCLUDED.weight
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                        )
+            else:
+                # Incremental mode: upsert positives, delete zeros
+                for interest_id, weight in resolved:
+                    if weight <= 0.0:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                DELETE FROM user_interests
+                                WHERE profile_id = :pid AND interest_id = :iid
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id},
+                        )
+                    else:
+                        conn.execute(
+                            text("""
+                                set search_path=app,public;
+                                INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at)
+                                VALUES (gen_random_uuid(), :pid, :iid, :w, now())
+                                ON CONFLICT (profile_id, interest_id)
+                                DO UPDATE SET weight = EXCLUDED.weight
+                            """),
+                            {"pid": effective_profile_id, "iid": interest_id, "w": weight},
+                        )
         
         return {"message": "Interests updated successfully", "profile_id": str(effective_profile_id)}
     except Exception as e:
@@ -2600,8 +2550,34 @@ def unfollow_user(
             raise HTTPException(status_code=500, detail=f"Failed to unfollow user: {str(e)}")
 
 
-def _get_following_activity(effective_profile_id: UUID, limit: int) -> List[Dict[str, Any]]:
+@app.get("/profiles/{profile_id}/following/activity", tags=["Profiles", "Activity"])
+def get_following_activity(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+    limit: int = Query(20, ge=1, le=100, description="Number of activities to return"),
+):
+    """
+    Get activity from users that the profile is following.
+    Returns aggregated activity including:
+    - Events followed users are interested in
+    - Events followed users are attending
+    - Events followed users have bookmarked
+    """
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile exists
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
     now = datetime.now(timezone.utc)
+    
+    # Get activity from followed users (only approved follows)
+    # This includes: bookmarks, interested events, attending events
     with engine.begin() as conn:
         result = conn.execution_options(stream_results=False).execute(
             text("""
@@ -2648,7 +2624,13 @@ def _get_following_activity(effective_profile_id: UUID, limit: int) -> List[Dict
             {"pid": effective_profile_id, "now": now, "limit": limit},
         )
         all_rows = result.fetchall()
-    return [dict(row._mapping) for row in all_rows]
+        activity = [dict(row._mapping) for row in all_rows]
+    
+    return {
+        "profile_id": str(effective_profile_id),
+        "activities": activity,
+        "total": len(activity),
+    }
 
 
 @app.get("/profiles/{profile_id}/following", response_model=FollowListResponse, tags=["Profiles", "Follow"])
@@ -2955,7 +2937,58 @@ def get_following_activity(
     if not profile_check:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
     
-    activity = _get_following_activity(effective_profile_id, limit)
+    now = datetime.now(timezone.utc)
+    
+    # Get activity from followed users (only approved follows)
+    # This includes: bookmarks, interested events, attending events
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT DISTINCT
+                    p.id AS user_id,
+                    p.username,
+                    p.first_name,
+                    p.last_name,
+                    p.avatar_url,
+                    e.id AS event_id,
+                    e.title,
+                    e.start_at,
+                    e.end_at,
+                    e.url,
+                    c.name AS category,
+                    e.venue_name,
+                    e.city,
+                    e.state,
+                    e.provider,
+                    e.organizer_name,
+                    e.group_type,
+                    e.noise_level,
+                    CASE
+                        WHEN b.id IS NOT NULL THEN 'bookmarked'
+                        WHEN a.status = 'interested' THEN 'interested'
+                        WHEN a.status = 'attending' AND e.start_at > :now THEN 'attending'
+                        WHEN a.status = 'attended' OR (a.status = 'attending' AND e.start_at <= :now) THEN 'attended'
+                        ELSE 'unknown'
+                    END AS activity_type,
+                    COALESCE(b.created_at, a.created_at) AS activity_at
+                FROM follows f
+                JOIN profiles p ON p.id = f.following_id
+                LEFT JOIN bookmarks b ON b.profile_id = p.id
+                LEFT JOIN attendance a ON a.profile_id = p.id
+                LEFT JOIN events e ON e.id = COALESCE(b.event_id, a.event_id)
+                LEFT JOIN categories c ON c.id = e.category_id
+                WHERE f.follower_id = :pid
+                  AND f.status = 'approved'
+                  AND e.id IS NOT NULL
+                ORDER BY activity_at DESC, e.start_at ASC
+                LIMIT :limit
+            """),
+            {"pid": effective_profile_id, "now": now, "limit": limit},
+        )
+        all_rows = result.fetchall()
+        activity = [dict(row._mapping) for row in all_rows]
+    
     return {
         "profile_id": str(effective_profile_id),
         "activities": activity,
