@@ -3,15 +3,22 @@ Baltimore City events scraper implementation.
 
 This module handles scraping events from Baltimore City government websites
 and normalizing them to our unified schema.
+
+Design Notes:
+- Uses BeautifulSoup for HTML parsing
+- Implements Template Method pattern via BaseIngestJob
+- Applies LLM classification for category and noise level refinement
 """
 
+import re
+import logging
 import requests
 from bs4 import BeautifulSoup
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timedelta
-import logging
-import re
+
 from .base import BaseIngestJob, IngestJobParams
+from backend.classify import classify_event_category, classify_event_noise_level
 
 logger = logging.getLogger(__name__)
 
@@ -233,8 +240,34 @@ class BaltimoreCityScraperJob(BaseIngestJob):
             # Parse location
             venue_name, city, state = self._parse_location(location)
             
-            # Determine category using LLM or simple heuristics
+            # Determine category using LLM if available, fallback to heuristics
             category = self._categorize_event(title, description)
+            
+            # Try to refine category with LLM
+            try:
+                llm_category, _, _ = classify_event_category({
+                    'title': title,
+                    'description': description
+                })
+                if llm_category:
+                    category = llm_category
+            except Exception as e:
+                logger.debug(f"LLM category classification failed: {e}")
+
+            # Determine noise level
+            noise_level = None
+            try:
+                noise_level, _, _ = classify_event_noise_level({
+                    'title': title,
+                    'description': description,
+                    'category': category
+                })
+            except Exception as e:
+                logger.debug(f"LLM noise classification failed: {e}")
+            
+            tags = self._extract_tags(title, description)
+            if noise_level:
+                tags.append(f"noise:{noise_level}")
             
             normalized = {
                 'source': 'baltimore_city',
@@ -260,9 +293,13 @@ class BaltimoreCityScraperJob(BaseIngestJob):
                 'organizer_name': 'Baltimore City',
                 'organizer_url': 'https://www.baltimorecity.gov',
                 'image_url': None,
-                'tags': self._extract_tags(title, description),
+                'tags': tags,
                 'raw_data': raw_event,
             }
+            
+            # Add LLM metadata if available
+            if noise_level:
+                normalized.setdefault('raw_data', {}).setdefault('_llm', {})['noise_level'] = noise_level
             
             return normalized
             

@@ -4,7 +4,7 @@
 
 - Python 3.8+
 - Node.js 18+
-- PostgreSQL
+- PostgreSQL (or use hosted Supabase)
 
 ### Setup & Run
 
@@ -98,7 +98,10 @@ Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
 
 **1. Authentication:**
 
-- Create account
+- Sign up with email/password from the login page
+- Log in with existing credentials
+- User session persists across browser sessions
+- Profile data (interests, bookmarks) tied to authenticated account
 
 **2. Event Collections:**
 
@@ -118,6 +121,32 @@ Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
   - Navigate to profile page and accept pending request
 - **View Friend's Collections:**
   - As User 1, navigate to User 2's profile and view their collection
+
+---
+
+### **Iteration 5 — Reminders & Code Quality**
+
+**User Stories:**
+
+- Fix existing bugs such as unable to save interests
+- Fix UI bugs
+- Set reminders for upcoming events
+- Receive notifications before events start
+- Improved code quality through comprehensive code review
+
+**Testable Features:**
+
+**1. Event Reminders:**
+
+- Set a reminder on any event from the event card
+- Choose reminder time (1 hour, 1 day, or custom before event)
+- View and manage all reminders from profile
+- Receive browser notifications when reminder time arrives
+
+**2. Save Interests:**
+
+- After logging in, set interests, and the interest will remain saved
+- Fixed bug that interest modal pops up every time
 
 ## 🔌 API Endpoints
 
