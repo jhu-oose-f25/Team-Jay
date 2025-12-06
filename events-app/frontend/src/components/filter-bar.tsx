@@ -19,6 +19,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Filter, X } from "lucide-react";
 import { Category } from "@/types/event";
+import { CATEGORIES, NOISE_LEVELS, GROUP_TYPES } from "@/lib/constants";
 
 export type NoiseLevel = "quiet" | "medium" | "loud";
 export type GroupType =
@@ -43,6 +44,7 @@ export interface FilterBarProps {
       | "title_asc"
       | "title_desc";
     bookmarkedOnly?: boolean;
+    friendsOnly?: boolean;
   };
   onChange?: (next: FilterBarProps["value"]) => void;
   onClear?: () => void;
@@ -55,77 +57,10 @@ const datePresets = [
   { value: "All", label: "All" },
 ];
 
-const categories: Category[] = [
-  "Music",
-  "Arts & Theatre",
-  "Social",
-  "Sports",
-  "Academic",
-  "Film",
-  "Tech",
-  "Volunteering",
-  "Outdoors",
-  "Food",
-  "Other",
-];
-
-const noiseLevels: {
-  value: NoiseLevel;
-  label: string;
-
-  description: string;
-}[] = [
-  {
-    value: "quiet",
-    label: "Quiet",
-
-    description: "Libraries, lectures, film screenings",
-  },
-  {
-    value: "medium",
-    label: "Medium",
-
-    description: "Theatre, cafes, networking events",
-  },
-  {
-    value: "loud",
-    label: "Loud",
-
-    description: "Concerts, sports, festivals",
-  },
-];
-
-const groupTypes: {
-  value: GroupType;
-  label: string;
-  description: string;
-}[] = [
-  {
-    value: "big_group",
-    label: "Big Group",
-    description: "Festivals, parades, large gatherings",
-  },
-  {
-    value: "small_group",
-    label: "Small Group",
-    description: "Workshops, classes, meetups",
-  },
-  {
-    value: "family",
-    label: "Family",
-    description: "Family-friendly, kids events",
-  },
-  {
-    value: "date_night",
-    label: "Date Night",
-    description: "Romantic events for couples",
-  },
-  {
-    value: "solo",
-    label: "Solo",
-    description: "Solo-friendly, exhibitions",
-  },
-];
+// Use shared constants from lib/constants.ts to avoid duplication
+const categories = CATEGORIES;
+const noiseLevels = NOISE_LEVELS;
+const groupTypes = GROUP_TYPES;
 
 const rankingOptions = [
   {
@@ -754,11 +689,6 @@ export function FilterBar({ value, onChange, onClear }: FilterBarProps) {
         {/* Active Filters Display */}
         {activeFiltersCount > 0 && (
           <div className="flex flex-wrap gap-2">
-            {value.bookmarkedOnly && (
-              <Badge className="text-xs border transition-colors bg-[var(--brand)]/10 text-[var(--brand-700)] border-[var(--brand)]/20 hover:bg-[var(--brand)]/20">
-                ⭐ Favorites Only
-              </Badge>
-            )}
             {value.datePreset && value.datePreset !== "All" && (
               <Badge
                 className={`text-xs border transition-colors ${getDatePresetBadgeStyle(

@@ -15,11 +15,11 @@ DATABASE_URL = os.getenv(
 engine: Engine = create_engine(
     DATABASE_URL, 
     connect_args={"sslmode": "require"},
-    pool_size=1,         # Minimal pool size for Supabase limits
-    max_overflow=1,      # Minimal overflow
+    pool_size=5,         # Increased pool size for better concurrency
+    max_overflow=10,     # Allow more overflow connections
     pool_pre_ping=True,  # Validate connections before use
     pool_recycle=300,    # Recycle connections every 5 minutes
-    pool_timeout=20,     # Timeout after 20 seconds
+    pool_timeout=30,     # Increased timeout to 30 seconds
 )
 
 

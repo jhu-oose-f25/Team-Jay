@@ -1,17 +1,45 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { EventGrid } from "@/components/event-grid";
 import { FilterBar, NoiseLevel, GroupType } from "@/components/filter-bar";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
-import { fetchEventsFromAPI } from "@/lib/api";
+import { fetchEventsFromAPI, getProfileFeedback } from "@/lib/api";
 import { fetchEventsMock } from "@/lib/data";
 import { EventItem, Category } from "@/types/event";
 import { useSearch } from "@/contexts/search-context";
 import { useProfile } from "@/contexts/profile-context";
 import { InterestsPicker } from "@/components/interests-picker";
+
+type FilterState = {
+  datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
+  categories?: Category[];
+  noiseLevels?: NoiseLevel[];
+  groupTypes?: GroupType[];
+  distance?: 5 | 10 | 25 | 50 | undefined;
+  rankBy?:
+    | "score"
+    | "date_asc"
+    | "date_desc"
+    | "distance"
+    | "title_asc"
+    | "title_desc";
+  bookmarkedOnly?: boolean;
+  friendsOnly?: boolean;
+};
+
+const createDefaultFilters = (): FilterState => ({
+  datePreset: "All",
+  categories: [],
+  noiseLevels: [],
+  groupTypes: [],
+  distance: undefined,
+  rankBy: "score",
+  bookmarkedOnly: false,
+  friendsOnly: false,
+});
 
 export default function Home() {
   const router = useRouter();
@@ -25,6 +53,7 @@ export default function Home() {
   );
   const [showInterestsPicker, setShowInterestsPicker] = useState(false);
   const [hasCheckedInitialInterests, setHasCheckedInitialInterests] = useState(false);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, number>>({});
   const { search } = useSearch();
   const { profileId, userInterests, isLoading: profileLoading } = useProfile();
 
@@ -42,28 +71,7 @@ export default function Home() {
   }, [profileId, profileLoading, router]);
 
   // Filter state
-  const [filters, setFilters] = useState<{
-    datePreset?: "Today" | "This Weekend" | "Next 7 Days" | "All";
-    categories?: Category[];
-    noiseLevels?: NoiseLevel[];
-    groupTypes?: GroupType[];
-    distance?: 5 | 10 | 25 | 50 | undefined;
-    rankBy?:
-      | "score"
-      | "date_asc"
-      | "date_desc"
-      | "distance"
-      | "title_asc"
-      | "title_desc";
-    bookmarkedOnly?: boolean;
-  }>({
-    datePreset: "All",
-    categories: [],
-    noiseLevels: [],
-    groupTypes: [],
-    distance: undefined,
-    rankBy: "score",
-  });
+  const [filters, setFilters] = useState<FilterState>(() => createDefaultFilters());
 
   // Helper function to convert date presets to date ranges
   const getDateFilters = useCallback(() => {
@@ -102,6 +110,26 @@ export default function Home() {
     }
   }, [filters.datePreset]);
 
+  // Debounced search - wait for user to stop typing before making API call
+  const [debouncedSearch, setDebouncedSearch] = useState(search);
+  const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Debounce the search input (wait 500ms after user stops typing)
+  useEffect(() => {
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
+    }
+    searchTimeoutRef.current = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 500); // 500ms delay
+
+    return () => {
+      if (searchTimeoutRef.current) {
+        clearTimeout(searchTimeoutRef.current);
+      }
+    };
+  }, [search]);
+
   const loadEvents = useCallback(
     async (pageNum: number) => {
       try {
@@ -126,6 +154,7 @@ export default function Home() {
             strategy: profileId ? "bandit" : "classic", // Use classic for better provider diversity
             explain: true,
             bookmarkedOnly: filters.bookmarkedOnly,
+            search: debouncedSearch || undefined, // Pass debounced search query to backend
           });
 
           // Set backend as connected
@@ -159,7 +188,7 @@ export default function Home() {
         setIsLoading(false);
       }
     },
-    [filters, profileId, getDateFilters, userInterests]
+    [filters, profileId, getDateFilters, userInterests, debouncedSearch]
   );
 
   const handlePageChange = (newPage: number) => {
@@ -173,12 +202,42 @@ export default function Home() {
     loadEvents(1);
   };
 
+  // Reload events when debounced search changes
+  useEffect(() => {
+    if (profileId && !profileLoading) {
+      setCurrentPage(1);
+      loadEvents(1);
+    }
+  }, [debouncedSearch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load feedback for the current user
+  useEffect(() => {
+    if (profileId && !profileLoading) {
+      const loadFeedback = async () => {
+        try {
+          const feedbackResponse = await getProfileFeedback(profileId);
+          const map: Record<string, number> = {};
+          // Use 'items' as that's what the API returns
+          const feedbackItems = feedbackResponse?.items || [];
+          feedbackItems.forEach((item) => {
+            map[item.event_id] = item.rating;
+          });
+          setFeedbackMap(map);
+        } catch (err) {
+          console.error("Failed to load feedback:", err);
+        }
+      };
+      loadFeedback();
+    }
+  }, [profileId, profileLoading]);
+
   // Filter events based on current filters
-  // Note: If backend is connected, most filtering is done server-side
-  // This frontend filtering is mainly for search and additional client-side filtering
+  // Note: If backend is connected, most filtering (including search) is done server-side
+  // This frontend filtering is only for additional client-side filtering when backend is not connected
   const filteredEvents = events.filter((event) => {
-    // Search filter (only if search is active)
-    if (search) {
+    // Search filter is now handled by backend, so skip client-side search filtering
+    // when backend is connected
+    if (search && !backendConnected) {
       const searchTerm = search.toLowerCase();
       const matchesSearch =
         event.title.toLowerCase().includes(searchTerm) ||
@@ -249,12 +308,7 @@ export default function Home() {
   };
 
   const handleClearFilters = () => {
-    setFilters({
-      datePreset: "All",
-      categories: [],
-      distance: undefined,
-      rankBy: "score",
-    });
+    setFilters(createDefaultFilters());
   };
 
   useEffect(() => {
@@ -450,7 +504,24 @@ export default function Home() {
         <EventGrid
           items={filteredEvents}
           isLoading={isLoading && events.length === 0}
-          onFeedbackSubmitted={() => loadEvents(currentPage)}
+          feedbackMap={feedbackMap}
+          onFeedbackSubmitted={async () => {
+            // Reload events and refresh feedback
+            loadEvents(currentPage);
+            if (profileId) {
+              try {
+                const feedbackResponse = await getProfileFeedback(profileId);
+                const map: Record<string, number> = {};
+                const feedbackItems = feedbackResponse?.items || [];
+                feedbackItems.forEach((item) => {
+                  map[item.event_id] = item.rating;
+                });
+                setFeedbackMap(map);
+              } catch (err) {
+                console.error("Failed to refresh feedback:", err);
+              }
+            }
+          }}
         />
       </div>
 

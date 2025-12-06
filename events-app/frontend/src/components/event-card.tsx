@@ -35,6 +35,9 @@ import {
   CalendarCheck,
   CalendarPlus,
   DownloadCloud,
+  Bell,
+  BellOff,
+  Users,
 } from "lucide-react";
 import { EventItem } from "@/types/event";
 import { FeedbackWidget } from "./feedback-widget";
@@ -46,6 +49,9 @@ import {
   setAttendance,
   removeAttendance,
   getUserActivity,
+  addReminder,
+  removeReminder,
+  checkReminderStatus,
 } from "@/lib/api";
 import { downloadICSFile, getGoogleCalendarUrl } from "@/lib/calendar";
 import dynamic from "next/dynamic";
@@ -66,41 +72,15 @@ interface EventCardProps {
   onFeedbackSubmitted?: () => void;
   onBookmarkChange?: (eventId: string, isBookmarked: boolean) => void;
   initialBookmarkStatus?: boolean;
+  existingFeedbackRating?: number;
 }
 
-const categoryEmojis: Record<string, string> = {
-  Music: "🎵",
-  "Arts & Theatre": "🎭",
-  // Map "Arts" to "Arts & Theatre" emoji for backwards compatibility
-  Arts: "🎭",
-  Academic: "🎓",
-  Sports: "⚽",
-  Volunteering: "🤝",
-  Tech: "💻",
-  Social: "🗣️",
-  Outdoors: "🌿",
-  Film: "🎬",
-  Food: "🍽️",
-  Miscellaneous: "📋",
-  Other: "⭐",
-};
+// Import shared constants to avoid duplication (DRY principle)
+import { CATEGORY_EMOJIS, CATEGORY_GRADIENTS, CATEGORY_COLORS } from "@/lib/constants";
 
-// Category-based gradient backgrounds for placeholder images - more vibrant and modern
-const categoryGradients: Record<string, string> = {
-  Music: "from-rose-100 via-pink-100 to-orange-100",
-  "Arts & Theatre": "from-purple-100 via-violet-100 to-fuchsia-100",
-  Arts: "from-purple-100 via-violet-100 to-fuchsia-100",
-  Academic: "from-blue-100 via-indigo-100 to-cyan-100",
-  Sports: "from-green-100 via-emerald-100 to-teal-100",
-  Volunteering: "from-amber-100 via-yellow-100 to-orange-100",
-  Tech: "from-blue-100 via-sky-100 to-cyan-100",
-  Social: "from-amber-100 via-orange-100 to-rose-100",
-  Outdoors: "from-green-100 via-lime-100 to-emerald-100",
-  Film: "from-slate-100 via-gray-100 to-zinc-100",
-  Food: "from-orange-100 via-red-100 to-rose-100",
-  Miscellaneous: "from-gray-100 via-slate-100 to-zinc-100",
-  Other: "from-gray-100 via-slate-100 to-zinc-100",
-};
+// Use imported constants
+const categoryEmojis = CATEGORY_EMOJIS;
+const categoryGradients = CATEGORY_GRADIENTS;
 
 // Get Unsplash image URL for category (free, no API key needed for basic usage)
 function getCategoryImageUrl(category: string): string | null {
@@ -121,24 +101,8 @@ function getCategoryImageUrl(category: string): string | null {
   return categoryMap[category] || categoryMap["Social"];
 }
 
-const categoryColors: Record<string, string> = {
-  Music: "bg-[var(--brand)]/10 text-[var(--brand)] border-[var(--brand)]/20",
-  "Arts & Theatre": "bg-purple-100 text-purple-700 border-purple-200",
-  // Map "Arts" to "Arts & Theatre" styling for backwards compatibility
-  Arts: "bg-purple-100 text-purple-700 border-purple-200",
-  Academic: "bg-blue-100 text-blue-700 border-blue-200",
-  Sports: "bg-green-100 text-green-700 border-green-200",
-  Volunteering:
-    "bg-[var(--mint)]/10 text-[var(--mint)] border-[var(--mint)]/20",
-  Tech: "bg-blue-100 text-blue-700 border-blue-200",
-  Social:
-    "bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20",
-  Outdoors: "bg-green-100 text-green-700 border-green-200",
-  Film: "bg-gray-100 text-gray-700 border-gray-200",
-  Food: "bg-orange-100 text-orange-700 border-orange-200",
-  Miscellaneous: "bg-gray-100 text-gray-700 border-gray-200",
-  Other: "bg-gray-100 text-gray-700 border-gray-200",
-};
+// Use imported category colors
+const categoryColors = CATEGORY_COLORS;
 
 // Hash function to generate consistent colors based on event ID or venue name
 function hashToColor(seed: string): string {
@@ -163,6 +127,23 @@ function getCategoryGradient(categories: string[]): string {
   const category = categories[0];
   return categoryGradients[category] || categoryGradients.Other;
 }
+
+function formatFriendStatus(status?: string) {
+  switch (status) {
+    case "attending":
+      return "going";
+    case "interested":
+      return "interested";
+    case "attended":
+      return "attended";
+    case "bookmarked":
+      return "saved";
+    default:
+      return "active";
+  }
+}
+
+const FRIEND_BADGE_LIMIT = 3;
 
 // EventImage component with improved placeholder and category stock images
 function EventImage({ event }: { event: EventItem }) {
@@ -247,6 +228,7 @@ export function EventCard({
   onFeedbackSubmitted,
   onBookmarkChange,
   initialBookmarkStatus,
+  existingFeedbackRating,
 }: EventCardProps) {
   const [isBookmarked, setIsBookmarked] = useState(
     initialBookmarkStatus ?? false
@@ -254,8 +236,18 @@ export function EventCard({
   const [isBookmarkLoading, setIsBookmarkLoading] = useState(false);
   const [attendanceStatus, setAttendanceStatus] = useState<'interested' | 'attending' | 'attended' | null>(null);
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
+  const [hasReminder, setHasReminder] = useState(false);
+  const [isReminderLoading, setIsReminderLoading] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
+  const friendActivities = event.friendActivities || [];
+  const visibleFriendBadges = friendActivities.slice(0, FRIEND_BADGE_LIMIT);
+  const hiddenFriends = Math.max(
+    0,
+    friendActivities.length - FRIEND_BADGE_LIMIT
+  );
+  const hasFriendHighlights =
+    !!event.friendRecommendationReason || friendActivities.length > 0;
 
   // Check if event has location data
   const hasLocation = event.venue?.latitude && event.venue?.longitude;
@@ -309,6 +301,21 @@ export function EventCard({
         }
       };
       loadAttendanceStatus();
+    }
+  }, [profileId, event.id]);
+
+  // Load reminder status on mount
+  useEffect(() => {
+    if (profileId && event.id && isValidUUID(event.id)) {
+      const loadReminderStatus = async () => {
+        try {
+          const reminder = await checkReminderStatus(profileId, event.id);
+          setHasReminder(reminder !== null);
+        } catch (error) {
+          console.error('Failed to load reminder status:', error);
+        }
+      };
+      loadReminderStatus();
     }
   }, [profileId, event.id]);
 
@@ -372,6 +379,34 @@ export function EventCard({
       console.error('Failed to update RSVP:', error);
     } finally {
       setIsAttendanceLoading(false);
+    }
+  };
+
+  const handleReminderToggle = async () => {
+    if (!profileId) {
+      return;
+    }
+
+    // Only allow reminders for real events with UUIDs (not mock data)
+    if (!isValidUUID(event.id)) {
+      console.warn("Cannot set reminder for mock data events");
+      return;
+    }
+
+    setIsReminderLoading(true);
+    try {
+      if (hasReminder) {
+        await removeReminder(profileId, event.id);
+        setHasReminder(false);
+      } else {
+        // Default to 1 hour before event
+        await addReminder(profileId, event.id, 60);
+        setHasReminder(true);
+      }
+    } catch (error) {
+      console.error("Failed to toggle reminder:", error);
+    } finally {
+      setIsReminderLoading(false);
     }
   };
 
@@ -644,10 +679,40 @@ export function EventCard({
                   </span>
                 )}
               </div>
-              {event.reasonBlurb && (
+              {event.reasonBlurb && !event.friendRecommendationReason && (
                 <span className="text-xs text-[var(--brand)] font-medium">
                   {event.reasonBlurb}
                 </span>
+              )}
+            </div>
+          )}
+
+          {hasFriendHighlights && (
+            <div className="mb-3 space-y-2">
+              {event.friendRecommendationReason && (
+                <div className="flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-700">
+                  <Users className="w-4 h-4" />
+                  <span>{event.friendRecommendationReason}</span>
+                </div>
+              )}
+              {visibleFriendBadges.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {visibleFriendBadges.map((friend) => (
+                    <Badge
+                      key={friend.profileId}
+                      className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                    >
+                      {(friend.displayName || friend.username || "Friend") +
+                        " · " +
+                        formatFriendStatus(friend.status)}
+                    </Badge>
+                  ))}
+                  {hiddenFriends > 0 && (
+                    <Badge className="text-xs bg-blue-50 text-blue-700 border-blue-200">
+                      +{hiddenFriends} more
+                    </Badge>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -687,6 +752,7 @@ export function EventCard({
                 event={event}
                 profileId={profileId}
                 onFeedbackSubmitted={onFeedbackSubmitted}
+                existingRating={existingFeedbackRating}
               />
             </div>
           )}
@@ -871,6 +937,42 @@ export function EventCard({
                     : isBookmarked
                     ? "Remove from My Collections"
                     : "Add to My Collections"}
+                </TooltipContent>
+              </Tooltip>
+
+              {/* Reminder Button */}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={`p-1 h-auto focus-ring ${
+                      hasReminder
+                        ? "text-[var(--brand)]"
+                        : "text-muted-foreground hover:text-[var(--brand)]"
+                    }`}
+                    onClick={handleReminderToggle}
+                    disabled={isReminderLoading || !profileId}
+                    aria-pressed={hasReminder}
+                    aria-label={
+                      hasReminder ? "Remove reminder" : "Set reminder"
+                    }
+                  >
+                    {isReminderLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : hasReminder ? (
+                      <Bell className="w-4 h-4 fill-[var(--brand)]" />
+                    ) : (
+                      <BellOff className="w-4 h-4" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {!profileId
+                    ? "Log in to set reminders"
+                    : hasReminder
+                    ? "Remove reminder (1 hour before event)"
+                    : "Set reminder (1 hour before event)"}
                 </TooltipContent>
               </Tooltip>
             </div>
