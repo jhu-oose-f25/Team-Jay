@@ -19,3 +19,24 @@ Run_ingest is clear and simple. It doesn't seem to need changes.
 
 
 db.py_Nancy: During our code review, we discovered that production database credentials were hardcoded in backend/db.py, creating a serious security risk. I resolved this by removing the hardcoded credentials and requiring the DATABASE_URL to be set through environment variables, with a clear error if it is missing. I also added an env.example template for secure setup guidance and updated .gitignore to prevent local environment files from being committed. This fix eliminated the vulnerability and established a secure credential management workflow for the team.
+
+
+---
+
+Frontend Code Review - Anny
+
+I conducted a comprehensive code review of the frontend codebase, built with Next.js 15, React 19, and TypeScript. The codebase demonstrates solid React practices with good separation of concerns and proper use of Context API for state management. However, several areas require attention to improve maintainability and testability.
+
+The architecture follows a clear organizational structure, but two significant concerns emerged: component size and API layer organization. The main home page component spans 558 lines with complex state management involving eight or more state variables and six `useEffect` hooks with overlapping dependencies. Similarly, `event-card.tsx` exceeds 1000 lines, handling multiple responsibilities including image rendering, bookmark management, attendance tracking, and reminder functionality. These large components violate the Single Responsibility Principle. The API layer suffers from similar issues, with `api.ts` containing over 1300 lines mixing authentication, events, profiles, bookmarks, and reminders into a single file.
+
+Complexity issues extend beyond file size. The home page implements manual debouncing logic and complex filter state management that could be extracted into custom hooks. Client-side filtering logic duplicates backend filtering, creating maintenance burden. Date calculations contain magic numbers and non-obvious logic. The `EventCard` component manages multiple asynchronous states independently, which could be unified into a single custom hook.
+
+Test coverage is limited, with only three components having test files. Critical components like the main home page, site header, and context providers lack tests entirely. API functions are untested, and there are no integration tests covering complete user flows. The absence of React Error Boundaries means unhandled component errors can crash the entire application.
+
+Naming conventions are generally consistent, though some inconsistencies exist in abbreviations (`pid` vs `profileId`) and some function names are too generic. Documentation is moderate but incomplete—many public functions lack JSDoc comments, and there is no component or architecture documentation.
+
+Style and best practices show strengths in TypeScript usage, but error handling is inconsistent, loading states are missing for several async operations, accessibility needs attention, and performance optimizations are absent. Code duplication exists in date formatting logic and category badge styling.
+
+During the review, I performed several refactorings: extracted all category-related constants into a centralized `lib/constants.ts` file, improved error handling in the API layer with specific timeout and network error handling, strengthened type safety, and simplified date filter logic.
+
+The highest priority improvements are splitting large components, refactoring the API layer into separate modules, adding comprehensive test coverage, implementing Error Boundaries, and ensuring all async operations have loading states. Overall, the frontend codebase demonstrates good React and TypeScript practices with a solid foundation, but reducing component complexity, improving test coverage, and enhancing documentation will significantly improve code quality.
