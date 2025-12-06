@@ -4,7 +4,7 @@ from typing import Optional, List, Dict, Any, Literal, Mapping
 from fastapi import FastAPI, Query, HTTPException, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, EmailStr
 from sqlalchemy import text, bindparam
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
@@ -66,9 +66,19 @@ app = FastAPI(
     description="API for event discovery and user preference management",
     version="2.0.0",
 )
+
+# CORS Configuration - use environment variable for security
+# In production, set CORS_ORIGINS to specific domains (e.g., "https://yourdomain.com")
+# For development, defaults to wildcard (allows all origins)
+ALLOWED_ORIGINS = os.getenv("CORS_ORIGINS", "*")
+if ALLOWED_ORIGINS == "*":
+    allowed_origins_list = ["*"]
+else:
+    allowed_origins_list = [origin.strip() for origin in ALLOWED_ORIGINS.split(",")]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -541,7 +551,7 @@ class ProfileCreate(BaseModel):
     """Request body for creating a new profile"""
     user_id: Optional[UUID] = Field(None, description="Optional user ID to associate with profile")
     username: Optional[str] = Field(None, max_length=50)
-    email: Optional[str] = Field(None, max_length=100)
+    email: Optional[EmailStr] = Field(None, max_length=100, description="Valid email address")
 
     model_config = {
         "json_schema_extra": {
@@ -1913,15 +1923,16 @@ def create_profile(
     user_id = profile_data.user_id if profile_data.user_id else uuid4()
     email = profile_data.email if profile_data.email else f"user_{profile_id}@placeholder.com"
     
-    # Check if email already exists (for login scenario)
-    existing_profile = run_sql(
-        text("set search_path=app,public; SELECT id, username FROM profiles WHERE email = :email LIMIT 1"),
-        {"email": email},
-    ).fetchone()
-    
-    if existing_profile:
-        # Profile already exists with this email, return existing profile
-        return ProfileResponse(id=str(existing_profile["id"]))
+    # Check if email already exists (for login scenario) - only if email is provided
+    if email and email != f"user_{profile_id}@placeholder.com":
+        existing_profile = run_sql(
+            text("set search_path=app,public; SELECT id, username FROM profiles WHERE email = :email LIMIT 1"),
+            {"email": email},
+        ).mappings().first()
+        
+        if existing_profile:
+            # Profile already exists with this email, return existing profile
+            return ProfileResponse(id=str(existing_profile["id"]))
     
     # Generate username if not provided
     # Database requires username to be NOT NULL
@@ -1940,7 +1951,7 @@ def create_profile(
     existing_username = run_sql(
         text("set search_path=app,public; SELECT username FROM profiles WHERE username = :username LIMIT 1"),
         {"username": username},
-    ).fetchone()
+    ).mappings().first()
     
     if existing_username:
         # Append a random suffix to make it unique
@@ -1980,6 +1991,19 @@ def create_profile(
 
         return ProfileResponse(id=profile_id)
     except Exception as e:
+        error_str = str(e).lower()
+        # Handle duplicate email constraint violations
+        if 'duplicate' in error_str or 'unique' in error_str or 'constraint' in error_str:
+            # Check if it's an email constraint
+            if 'email' in error_str:
+                # Return existing profile if email already exists
+                existing_profile = run_sql(
+                    text("set search_path=app,public; SELECT id FROM profiles WHERE email = :email LIMIT 1"),
+                    {"email": email},
+                ).mappings().first()
+                if existing_profile:
+                    return ProfileResponse(id=str(existing_profile["id"]))
+                raise HTTPException(status_code=409, detail="Email already exists")
         raise HTTPException(status_code=500, detail=f"Failed to create profile: {str(e)}")
 
 
