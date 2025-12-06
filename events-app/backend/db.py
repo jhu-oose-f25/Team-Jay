@@ -4,11 +4,16 @@ from typing import Any, Mapping, Optional
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import CursorResult, Engine
 
-# Prefer environment variable so deployments can override without code changes.
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://postgres.aqaptkkmbmxrecosltfw:team-jay12345%21@aws-1-us-east-2.pooler.supabase.com:6543/postgres?sslmode=require",  # Port 6543 for transaction mode
-)
+# Database URL must be provided via environment variable for security
+# NEVER hardcode credentials in source code!
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if not DATABASE_URL:
+    raise ValueError(
+        "DATABASE_URL environment variable is required. "
+        "Please set it in your .env file or environment. "
+        "See env.example for template."
+    )
 
 # Shared SQLAlchemy engine reused across the backend.
 # Optimized for Supabase connection limits

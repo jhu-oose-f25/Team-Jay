@@ -25,13 +25,27 @@ class TestProfilesAPI:
             }
         )
         
+        # Improved assertions - check status code
         assert response.status_code == 201
+        
+        # Parse and validate response structure
         data = response.json()
         assert "id" in data
+        assert "created_at" in data
+        assert "username" in data
+        assert "email" in data
         
-        # Validate it's a proper UUID
+        # Validate UUID format
         profile_id = UUID(data["id"])
         assert profile_id is not None
+        
+        # Validate returned data matches input
+        assert data["username"] == "test_user"
+        assert data["email"] == "test@example.com"
+        
+        # Validate timestamp format (ISO 8601)
+        assert isinstance(data["created_at"], str)
+        assert "T" in data["created_at"]  # ISO format check
         
         return data["id"]
     
@@ -42,9 +56,20 @@ class TestProfilesAPI:
             json={}
         )
         
+        # Check successful creation
         assert response.status_code == 201
+        
+        # Validate response structure
         data = response.json()
         assert "id" in data
+        assert "created_at" in data
+        
+        # Validate UUID format
+        profile_id = UUID(data["id"])
+        assert profile_id is not None
+        
+        # Validate timestamp exists and is string
+        assert isinstance(data["created_at"], str)
         
     def test_create_profile_initializes_bandit_state(self):
         """B1: Verify bandit_state is created with profile"""

@@ -6,6 +6,32 @@
 - Node.js 18+
 - PostgreSQL (or use hosted Supabase)
 
+### Environment Setup
+
+Before running the application, you must configure your environment variables:
+
+1. **Copy the environment template:**
+   ```bash
+   cp env.example .env
+   ```
+
+2. **Set your DATABASE_URL in `.env`:**
+   ```bash
+   # For local development
+   DATABASE_URL=postgresql://localhost:5432/baltimore_events
+   
+   # Or for Supabase (use your actual credentials)
+   DATABASE_URL=postgresql://user:password@host.supabase.com:6543/postgres?sslmode=require
+   ```
+
+3. **Configure LLM (Optional - for AI event classification):**
+   ```bash
+   EVENT_LLM_ENABLED=true
+   LLM_PROVIDER=ollama
+   OLLAMA_HOST=http://localhost:11434
+   ```
+
+
 ### Setup & Run
 
 ```bash
@@ -24,6 +50,48 @@ chmod +x start-fullstack.sh
 ```
 
 **Stop:** Press `Ctrl+C`
+
+### Running Tests
+
+**Backend Tests:**
+```bash
+cd backend
+pytest tests/
+# Or run specific test file
+pytest tests/test_profiles_api.py -v
+```
+
+**Frontend Tests:**
+
+First-time setup (install test dependencies):
+```bash
+cd frontend
+npm install --save-dev jest @testing-library/react @testing-library/jest-dom @testing-library/user-event @swc/jest identity-obj-proxy
+```
+
+Add test scripts to `package.json`:
+```json
+{
+  "scripts": {
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage"
+  }
+}
+```
+
+Run tests:
+```bash
+cd frontend
+npm test              # Run all tests
+npm run test:watch    # Run in watch mode
+npm run test:coverage # Run with coverage report
+```
+
+**Test Files:**
+- `src/components/__tests__/EventCard.test.tsx` - Event card component tests
+- `src/components/__tests__/FilterBar.test.tsx` - Filter functionality tests
+- `src/components/__tests__/InterestsPicker.test.tsx` - Interest selection tests
 
 Deployment link: https://baltimore-buzz-2f65aaed6fa2.herokuapp.com/
 
