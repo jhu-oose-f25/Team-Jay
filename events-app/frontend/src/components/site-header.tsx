@@ -18,14 +18,12 @@ import {
 import { Menu, Search, User, LogOut, LogIn, Calendar, Bookmark, Users, Clock } from 'lucide-react';
 import { useSearch } from '@/contexts/search-context';
 import { useProfile } from '@/contexts/profile-context';
-import { useUser, useClerk } from '@clerk/nextjs';
+import { signOutUser } from '@/lib/firebase-auth-email';
 
 export function SiteHeader() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { search, setSearch } = useSearch();
   const { profileId, profile, initializeProfile, clearProfile } = useProfile();
-  const { user, isLoaded: isUserLoaded } = useUser();
-  const { signOut } = useClerk();
   const router = useRouter();
   const pathname = usePathname();
   
@@ -56,10 +54,10 @@ export function SiteHeader() {
 
   const handleLogout = async () => {
     try {
-      // Sign out from Clerk
-      await signOut();
+      // Sign out from Firebase
+      await signOutUser();
     } catch (err) {
-      console.error('Error signing out from Clerk:', err);
+      console.error('Error signing out from Firebase:', err);
     }
     
     // Clear profile from context
@@ -103,7 +101,7 @@ export function SiteHeader() {
 
           {/* Desktop Actions */}
           <div className="hidden md:flex items-center space-x-4">
-            {!profileId && !(isUserLoaded && user) && (
+            {!profileId && (
               <Button variant="ghost" className="text-[var(--fg)] hover:bg-[var(--brand)]/10" asChild>
                 <Link href="/signup">Create account</Link>
               </Button>
@@ -113,7 +111,7 @@ export function SiteHeader() {
                 <button className="outline-none focus:outline-none">
                   <Avatar className="h-8 w-8 cursor-pointer hover:ring-2 hover:ring-[var(--brand)] transition-all">
                     <AvatarFallback className="bg-[var(--brand)] text-white text-sm">
-                      {(profileId || (isUserLoaded && user)) && getInitials() ? (
+                      {profileId && getInitials() ? (
                         getInitials()
                       ) : (
                         <User className="h-4 w-4" />
@@ -125,7 +123,7 @@ export function SiteHeader() {
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuLabel>My Account</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                {(profileId || (isUserLoaded && user)) ? (
+                {profileId ? (
                   <>
                     <DropdownMenuItem asChild>
                       <Link href="/profile/collections" className="flex items-center cursor-pointer">
@@ -193,12 +191,12 @@ export function SiteHeader() {
 
                   {/* Mobile Actions */}
                   <div className="flex flex-col space-y-3">
-                    {!profileId && !(isUserLoaded && user) && (
+                    {!profileId && (
                       <Button variant="ghost" className="justify-start" asChild>
                         <Link href="/signup">Create account</Link>
                       </Button>
                     )}
-                    {(profileId || (isUserLoaded && user)) ? (
+                    {profileId ? (
                       <>
                         <Link href="/profile/collections" className="flex items-center px-2 py-1.5 text-sm hover:bg-accent rounded-sm">
                           <Bookmark className="mr-2 h-4 w-4" />

@@ -2,6 +2,12 @@
 Johns Hopkins University Events ingestion job implementation.
 
 This module fetches real events from Johns Hopkins University's official events pages.
+It scrapes multiple JHU event sources and normalizes them into a unified format.
+
+Design Notes:
+- Uses Template Method pattern via BaseIngestJob for consistent ingestion flow
+- Each JHU subdomain has specific parsing logic due to different HTML structures
+- LLM classification is used for category and noise level determination
 """
 
 from typing import Any, Dict, List, Optional
@@ -11,9 +17,31 @@ from bs4 import BeautifulSoup
 import re
 from urllib.parse import urljoin, urlparse
 import uuid
+import math
 
 from backend.ingest.base import BaseIngestJob, IngestJobParams, IngestResult, logger
 from backend.classify import classify_event_category, classify_event_noise_level
+
+# =============================================================================
+# CONSTANTS
+# =============================================================================
+
+# Maximum events to scrape per source to avoid overloading
+MAX_EVENTS_PER_SOURCE = 20
+MAX_EVENTS_PEABODY = 15
+MAX_EVENTS_ENGINEERING = 15
+MAX_EVENTS_PUBLIC_HEALTH = 10
+
+# JHU Campus coordinates
+COORDINATES = {
+    'homewood': {'lat': 39.3299, 'lon': -76.6205},      # Homewood Campus
+    'peabody': {'lat': 39.2967778, 'lon': -76.6148056}, # Peabody Institute
+    'washington_dc': {'lat': 38.9072, 'lon': -77.0369}, # Hopkins Bloomberg Center
+    'baltimore_center': {'lat': 39.3302, 'lon': -76.6219},
+}
+
+# Common event element CSS selectors
+EVENT_SELECTORS = ['.event-item', '.event', '.listing-item', 'article', '.post', '.entry']
 
 
 class JHUEventsIngestJob(BaseIngestJob):
@@ -109,7 +137,7 @@ class JHUEventsIngestJob(BaseIngestJob):
             if event_elements:
                 break
         
-        for element in event_elements[:20]:  # Limit to avoid too many
+        for element in event_elements[:MAX_EVENTS_PER_SOURCE]:
             try:
                 event = self._extract_event_from_element(element, base_url)
                 if event:
@@ -127,7 +155,7 @@ class JHUEventsIngestJob(BaseIngestJob):
         # Look for event listings
         event_elements = soup.select('.event, .event-item, .listing, article')
         
-        for element in event_elements[:20]:
+        for element in event_elements[:MAX_EVENTS_PER_SOURCE]:
             try:
                 event = self._extract_event_from_element(element, base_url)
                 if event:
@@ -145,7 +173,7 @@ class JHUEventsIngestJob(BaseIngestJob):
         # Look for event listings
         event_elements = soup.select('.event, .event-item, .post, article')
         
-        for element in event_elements[:20]:
+        for element in event_elements[:MAX_EVENTS_PER_SOURCE]:
             try:
                 event = self._extract_event_from_element(element, base_url)
                 if event:
@@ -338,7 +366,6 @@ class JHUEventsIngestJob(BaseIngestJob):
                 
                 # Try to fetch the full event page for detailed time/location info
                 try:
-                    import httpx
                     response = httpx.get(event_url, headers=self.headers, timeout=10)
                     if response.status_code == 200:
                         page_soup = BeautifulSoup(response.content, 'html.parser')
@@ -636,25 +663,23 @@ class JHUEventsIngestJob(BaseIngestJob):
             elif 'peabody' in location.lower() or 'peabody' in raw_event.get('source_url', '').lower() or 'peabody' in raw_event.get('title', '').lower():
                 venue_name = "Peabody Institute"
             
-            # Set coordinates based on actual location
+            # Set coordinates based on actual location using predefined campus coordinates
+            is_peabody = any('peabody' in s.lower() for s in [location, raw_event.get('source_url', ''), raw_event.get('title', '')])
+            
             if city.lower() == 'washington' and state.upper() == 'DC':
-                # Washington DC coordinates (Hopkins Bloomberg Center)
-                latitude = 38.9072
-                longitude = -77.0369
-            elif 'peabody' in location.lower() or 'peabody' in raw_event.get('source_url', '').lower() or 'peabody' in raw_event.get('title', '').lower():
-                # Peabody Institute coordinates (39°17'48.4"N 76°36'53.3"W)
-                latitude = 39.2967778
-                longitude = -76.6148056
+                coords = COORDINATES['washington_dc']
+            elif is_peabody:
+                coords = COORDINATES['peabody']
             else:
-                # Baltimore coordinates (Homewood Campus)
-                latitude = 39.3299
-                longitude = -76.6205
+                coords = COORDINATES['homewood']
+            
+            latitude = coords['lat']
+            longitude = coords['lon']
             
             # Distance from Baltimore center
-            import math
-            baltimore_lat, baltimore_lon = 39.3302, -76.6219
-            lat_diff = abs(latitude - baltimore_lat)
-            lon_diff = abs(longitude - baltimore_lon)
+            baltimore = COORDINATES['baltimore_center']
+            lat_diff = abs(latitude - baltimore['lat'])
+            lon_diff = abs(longitude - baltimore['lon'])
             distance = math.sqrt(lat_diff**2 + lon_diff**2) * 69  # Rough miles
             
             # Use LLM to classify the event category
@@ -726,7 +751,7 @@ class JHUEventsIngestJob(BaseIngestJob):
         # Peabody events are in article elements
         event_elements = soup.select('article')
         
-        for element in event_elements[:15]:  # Limit to avoid too many
+        for element in event_elements[:MAX_EVENTS_PEABODY]:
             try:
                 event = self._extract_event_from_element(element, base_url)
                 if event:
@@ -754,7 +779,7 @@ class JHUEventsIngestJob(BaseIngestJob):
                 event_elements = elements
                 break
         
-        for element in event_elements[:10]:  # Limit to avoid too many
+        for element in event_elements[:MAX_EVENTS_PUBLIC_HEALTH]:
             try:
                 event = self._extract_event_from_element(element, base_url)
                 if event:
@@ -782,7 +807,7 @@ class JHUEventsIngestJob(BaseIngestJob):
                 event_elements = elements
                 break
         
-        for element in event_elements[:15]:  # Limit to avoid too many
+        for element in event_elements[:MAX_EVENTS_ENGINEERING]:
             try:
                 event = self._extract_event_from_element(element, base_url)
                 if event:

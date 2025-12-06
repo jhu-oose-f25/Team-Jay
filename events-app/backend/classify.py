@@ -9,6 +9,7 @@ import logging
 import re
 
 import requests
+from dataclasses import dataclass
 from sqlalchemy import text
 from backend.db import run_sql
 
@@ -25,6 +26,18 @@ OLLAMA_HOST   = os.getenv("OLLAMA_HOST", "http://localhost:11434") # change if r
 _ALLOWED = ["big_group", "small_group", "family", "date_night", "solo"]
 _CATEGORY_ALLOWED = ["Music", "Arts & Theatre", "Social", "Sports", "Academic", "Film", "Tech", "Volunteering", "Outdoors", "Food", "Other"]
 _NOISE_LEVEL_ALLOWED = ["quiet", "medium", "loud"]
+LLM_CHAT_PATH = "/api/chat"
+LLM_GENERATE_PATH = "/api/generate"
+
+
+@dataclass(frozen=True)
+class LLMCallConfig:
+    system: str
+    user_json: str
+    allowed_labels: list[str]
+    chat_path: str = LLM_CHAT_PATH
+    generate_path: str = LLM_GENERATE_PATH
+    temperature: float = 0.2
 
 # ── Heuristic fallback (fast, cheap) ──────────────────────────────────────────
 def _heuristic_group_type(ev: Dict) -> Tuple[str, float, str]:
@@ -93,6 +106,63 @@ def _prompt_and_hash(payload: Dict) -> tuple[str, str, str]:
     }
     ph = hashlib.sha256(json.dumps(user, sort_keys=True).encode()).hexdigest()[:16]
     return system, json.dumps(user, ensure_ascii=False), ph
+
+
+def _call_llm_with_backoff(
+    cfg: LLMCallConfig,
+    *,
+    parse_response,
+    heuristic_fallback,
+) -> Tuple[str, float, str]:
+    """
+    Generic LLM caller with retry and chat->generate fallback.
+    parse_response: callable(body: dict) -> (label, conf, model_used)
+    heuristic_fallback: callable() -> (label, conf, model_used)
+    """
+    if not LLM_ENABLED:
+        return heuristic_fallback()
+
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            # Try chat first
+            chat_body = {
+                "model": LLM_MODEL,
+                "messages": [
+                    {"role": "system", "content": cfg.system},
+                    {"role": "user", "content": cfg.user_json},
+                ],
+                "stream": False,
+                "options": {"temperature": cfg.temperature},
+            }
+            chat_resp = requests.post(f"{OLLAMA_HOST}{cfg.chat_path}", json=chat_body, timeout=LLM_TIMEOUT_S)
+            chat_resp.raise_for_status()
+            return parse_response(chat_resp.json())
+        except requests.HTTPError as e:
+            # Fallback to generate if chat not found
+            if e.response is not None and e.response.status_code == 404:
+                try:
+                    prompt = f"{cfg.system}\n\nUSER:\n{cfg.user_json}\n\nJSON ONLY:"
+                    gen_body = {
+                        "model": LLM_MODEL,
+                        "prompt": prompt,
+                        "options": {"temperature": 0},
+                        "stream": False,
+                    }
+                    gen_resp = requests.post(f"{OLLAMA_HOST}{cfg.generate_path}", json=gen_body, timeout=LLM_TIMEOUT_S)
+                    gen_resp.raise_for_status()
+                    return parse_response(gen_resp.json())
+                except Exception as gen_err:
+                    logger.warning(f"LLM generate fallback failed: {gen_err}")
+            else:
+                logger.warning(f"LLM chat error (attempt {attempt}): {e}")
+        except Exception as e:
+            logger.warning(f"LLM classify error (attempt {attempt}): {e}")
+
+        if attempt >= LLM_RETRIES:
+            return heuristic_fallback()
+        time.sleep(0.25)
 
 # ── Ollama callers ───────────────────────────────────────────────────────────
 def _ollama_chat(system: str, user_json: str) -> tuple[str, float, str]:
@@ -277,38 +347,18 @@ def _category_prompt_and_hash(payload: Dict) -> tuple[str, str, str]:
 def _call_llm_category_ollama(payload: Dict) -> Tuple[str, float, str]:
     """Call Ollama LLM for category classification."""
     system, user_json, _ = _category_prompt_and_hash(payload)
-    try:
-        # Try chat API first
-        body = {
-            "model": LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user",   "content": user_json},
-            ],
-            "stream": False,
-            "options": {"temperature": 0.2},
-        }
-        r = requests.post(f"{OLLAMA_HOST}/api/chat", json=body, timeout=LLM_TIMEOUT_S)
-        r.raise_for_status()
-        data = r.json()
+
+    def _parse(data: dict) -> tuple[str, float, str]:
         content = (data.get("message", {}) or {}).get("content", "").strip()
         parsed = _extract_json(content)
         label, conf = _sanitize_category_conf(parsed)
         return label, conf, data.get("model", LLM_MODEL)
-    except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code == 404:
-            # Fall back to generate API
-            logger.info("Ollama /api/chat not found; falling back to /api/generate")
-            prompt = f"{system}\n\nUSER:\n{user_json}\n\nJSON ONLY:"
-            body = {"model": LLM_MODEL, "prompt": prompt, "options": {"temperature": 0}, "stream": False}
-            r = requests.post(f"{OLLAMA_HOST}/api/generate", json=body, timeout=LLM_TIMEOUT_S)
-            r.raise_for_status()
-            data = r.json()
-            content = (data.get("response") or "").strip()
-            parsed = _extract_json(content)
-            label, conf = _sanitize_category_conf(parsed)
-            return label, conf, data.get("model", LLM_MODEL)
-        raise
+
+    return _call_llm_with_backoff(
+        LLMCallConfig(system=system, user_json=user_json, allowed_labels=_CATEGORY_ALLOWED),
+        parse_response=_parse,
+        heuristic_fallback=lambda: _heuristic_category(payload),
+    )
 
 def _call_llm_category_openai(payload: Dict) -> Tuple[str, float, str]:
     """Call OpenAI for category classification."""
@@ -432,38 +482,18 @@ def _noise_level_prompt_and_hash(payload: Dict) -> tuple[str, str, str]:
 def _call_llm_noise_level_ollama(payload: Dict) -> Tuple[str, float, str]:
     """Call Ollama LLM for noise level classification."""
     system, user_json, _ = _noise_level_prompt_and_hash(payload)
-    try:
-        # Try chat API first
-        body = {
-            "model": LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user",   "content": user_json},
-            ],
-            "stream": False,
-            "options": {"temperature": 0.2},
-        }
-        r = requests.post(f"{OLLAMA_HOST}/api/chat", json=body, timeout=LLM_TIMEOUT_S)
-        r.raise_for_status()
-        data = r.json()
+
+    def _parse(data: dict) -> tuple[str, float, str]:
         content = (data.get("message", {}) or {}).get("content", "").strip()
         parsed = _extract_json(content)
         label, conf = _sanitize_noise_level_conf(parsed)
         return label, conf, data.get("model", LLM_MODEL)
-    except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code == 404:
-            # Fall back to generate API
-            logger.info("Ollama /api/chat not found; falling back to /api/generate")
-            prompt = f"{system}\n\nUSER:\n{user_json}\n\nJSON ONLY:"
-            body = {"model": LLM_MODEL, "prompt": prompt, "options": {"temperature": 0}, "stream": False}
-            r = requests.post(f"{OLLAMA_HOST}/api/generate", json=body, timeout=LLM_TIMEOUT_S)
-            r.raise_for_status()
-            data = r.json()
-            content = (data.get("response") or "").strip()
-            parsed = _extract_json(content)
-            label, conf = _sanitize_noise_level_conf(parsed)
-            return label, conf, data.get("model", LLM_MODEL)
-        raise
+
+    return _call_llm_with_backoff(
+        LLMCallConfig(system=system, user_json=user_json, allowed_labels=_NOISE_LEVEL_ALLOWED),
+        parse_response=_parse,
+        heuristic_fallback=lambda: _heuristic_noise_level(payload),
+    )
 
 def _call_llm_noise_level_openai(payload: Dict) -> Tuple[str, float, str]:
     """Call OpenAI for noise level classification."""

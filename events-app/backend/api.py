@@ -1,12 +1,14 @@
+from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any, Literal
+from typing import Optional, List, Dict, Any, Literal, Mapping
 from fastapi import FastAPI, Query, HTTPException, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
 from fastapi.middleware.cors import CORSMiddleware
 from uuid import UUID, uuid4
+from dataclasses import dataclass
 import json
 import logging
 import time
@@ -52,6 +54,8 @@ except ModuleNotFoundError:
         fetch_feedback_interest_map, feedback_score_for_event, process_feedback_learning,
         build_explanations_rich,    
         feature_dim, load_profile_vector, load_event_interest_matrix,
+        ensure_bandit_state, load_linucb_state, build_explanations,
+        fetch_feedback_grouptype_map,
     )
     from dedupe import get_event_aliases, get_canonical_event
     from integrity_checks import run_all_checks
@@ -205,6 +209,323 @@ class EventOut(BaseModel):
     formatted_address: Optional[str] = None
     lat: Optional[float] = None
     lon: Optional[float] = None
+    friends_attending: int = 0
+    friends_interested: int = 0
+    friends_attended: int = 0
+    friends_bookmarked: int = 0
+    friend_activity: Optional[List["FriendActivityItem"]] = None
+    friend_recommendation_reason: Optional[str] = None
+
+
+class FriendActivityItem(BaseModel):
+    """Details about a friend engaging with an event."""
+    profile_id: str
+    display_name: Optional[str] = None
+    username: Optional[str] = None
+    status: Literal["bookmarked", "interested", "attending", "attended"]
+
+
+FRIEND_STATUS_PRIORITY = {
+    "bookmarked": 1,
+    "interested": 2,
+    "attending": 3,
+    "attended": 4,
+}
+
+
+def _format_friend_name(row: Mapping[str, Any]) -> str:
+    """Prefer first/last name, fall back to username."""
+    first = row.get("first_name")
+    last = row.get("last_name")
+    username = row.get("username")
+    name_parts = [part for part in [first, last] if part]
+    if name_parts:
+        return " ".join(name_parts)
+    return username or "Friend"
+
+
+def _record_friend_activity(entry: Dict[str, Any], row: Mapping[str, Any], status: str) -> None:
+    """Upsert friend activity entry, keeping the highest-priority status."""
+    profile_id = str(row["profile_id"])
+    activities: Dict[str, Dict[str, Any]] = entry.setdefault("activities", {})
+    current = activities.get(profile_id)
+    payload = {
+        "profile_id": profile_id,
+        "display_name": _format_friend_name(row),
+        "username": row.get("username"),
+        "status": status,
+    }
+    if not current or FRIEND_STATUS_PRIORITY[status] > FRIEND_STATUS_PRIORITY.get(current["status"], 0):
+        activities[profile_id] = payload
+
+
+def _friend_reason(entry: Dict[str, Any]) -> Optional[str]:
+    """Build a short sentence explaining the friend-based recommendation."""
+    attending = entry.get("friends_attending", 0)
+    interested = entry.get("friends_interested", 0)
+    bookmarked = entry.get("friends_bookmarked", 0)
+    attended = entry.get("friends_attended", 0)
+
+    def _pluralize(count: int, label: str) -> str:
+        return f"{count} {label}" if count == 1 else f"{count} {label}s"
+
+    if attending:
+        return f"{_pluralize(attending, 'friend')} planning to go"
+    if interested:
+        return f"{_pluralize(interested, 'friend')} interested in this"
+    if bookmarked:
+        return f"{_pluralize(bookmarked, 'friend')} saved this event"
+    if attended:
+        return f"{_pluralize(attended, 'friend')} attended before"
+    return None
+
+
+def _fetch_friend_event_activity(
+    profile_id: UUID,
+    event_ids: List[str],
+    conn: Optional[Any] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Return friend engagement stats for the provided event IDs."""
+    if not profile_id or not event_ids:
+        return {}
+
+    unique_event_ids = sorted({str(eid) for eid in event_ids if eid})
+    if not unique_event_ids:
+        return {}
+
+    def _collect(connection) -> Dict[str, Dict[str, Any]]:
+        friend_rows = connection.execute(
+            text("""
+                set search_path=app,public;
+                SELECT following_id::text AS friend_id
+                FROM follows
+                WHERE follower_id = :pid AND status = 'approved'
+            """),
+            {"pid": profile_id},
+        ).fetchall()
+
+        friend_ids = [row[0] for row in friend_rows if row and row[0]]
+        if not friend_ids:
+            return {}
+
+        attendance_sql = text("""
+            set search_path=app,public;
+            SELECT a.event_id::text AS event_id,
+                   a.profile_id::text AS profile_id,
+                   a.status,
+                   p.username,
+                   p.first_name,
+                   p.last_name
+            FROM attendance a
+            JOIN profiles p ON p.id = a.profile_id
+            WHERE a.profile_id::text IN :friend_ids
+              AND a.event_id::text IN :event_ids
+        """).bindparams(
+            bindparam("friend_ids", value=friend_ids, expanding=True),
+            bindparam("event_ids", value=unique_event_ids, expanding=True),
+        )
+
+        bookmark_sql = text("""
+            set search_path=app,public;
+            SELECT b.event_id::text AS event_id,
+                   b.profile_id::text AS profile_id,
+                   p.username,
+                   p.first_name,
+                   p.last_name
+            FROM bookmarks b
+            JOIN profiles p ON p.id = b.profile_id
+            WHERE b.profile_id::text IN :friend_ids
+              AND b.event_id::text IN :event_ids
+        """).bindparams(
+            bindparam("friend_ids", value=friend_ids, expanding=True),
+            bindparam("event_ids", value=unique_event_ids, expanding=True),
+        )
+
+        attendance_rows = connection.execute(attendance_sql).mappings().all()
+        bookmark_rows = connection.execute(bookmark_sql).mappings().all()
+        return _process_friend_activity(attendance_rows, bookmark_rows)
+
+    if conn is not None:
+        return _collect(conn)
+
+    with engine.begin() as connection:
+        return _collect(connection)
+
+
+def _process_friend_activity(attendance_rows, bookmark_rows):
+    stats: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
+        "friends_attending": 0,
+        "friends_interested": 0,
+        "friends_attended": 0,
+        "friends_bookmarked": 0,
+        "activities": {},
+    })
+
+    for row in attendance_rows:
+        event_id = row["event_id"]
+        status = row["status"] or "interested"
+        entry = stats[event_id]
+        if status == "attending":
+            entry["friends_attending"] += 1
+        elif status == "interested":
+            entry["friends_interested"] += 1
+        elif status == "attended":
+            entry["friends_attended"] += 1
+        _record_friend_activity(entry, row, status)
+
+    for row in bookmark_rows:
+        event_id = row["event_id"]
+        entry = stats[event_id]
+        entry["friends_bookmarked"] += 1
+        _record_friend_activity(entry, row, "bookmarked")
+
+    finalized: Dict[str, Dict[str, Any]] = {}
+    for event_id, data in stats.items():
+        activities = list(data["activities"].values())
+        activities.sort(key=lambda act: (-FRIEND_STATUS_PRIORITY.get(act["status"], 0), act["display_name"]))
+        data["activities"] = activities
+        data["reason"] = _friend_reason(data)
+        finalized[event_id] = data
+
+    return finalized
+
+
+def _friend_score_boost(entry: Dict[str, Any]) -> float:
+    """Calculate a bounded boost to the score based on friend activity."""
+    attending = entry.get("friends_attending", 0) + entry.get("friends_attended", 0)
+    interested = entry.get("friends_interested", 0)
+    bookmarked = entry.get("friends_bookmarked", 0)
+    raw = attending * 0.12 + interested * 0.06 + bookmarked * 0.03
+    return min(0.35, raw)
+
+
+FRIENDS_FILTER_SQL = """
+(
+    EXISTS (
+        SELECT 1
+        FROM follows f_att
+        JOIN attendance fa ON fa.profile_id = f_att.following_id
+        WHERE f_att.follower_id = :profile_id
+          AND f_att.status = 'approved'
+          AND fa.event_id = e.id
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM follows f_book
+        JOIN bookmarks fb ON fb.profile_id = f_book.following_id
+        WHERE f_book.follower_id = :profile_id
+          AND f_book.status = 'approved'
+          AND fb.event_id = e.id
+    )
+)
+"""
+
+
+@dataclass
+class EventFilterContext:
+    """Parsed and normalized filters for list_events queries."""
+    now: datetime
+    search_term: Optional[str]
+    category_list: List[str]
+    noise_level_list: List[str]
+    group_type_list: List[str]
+    date_start: Optional[datetime]
+    date_end: Optional[datetime]
+
+
+def _parse_event_filter_context(
+    categories: Optional[str],
+    noise_levels: Optional[str],
+    group_types: Optional[str],
+    q: Optional[str],
+    date_start: Optional[str],
+    date_end: Optional[str],
+) -> EventFilterContext:
+    now = datetime.now(timezone.utc)
+    category_list = [cat.strip() for cat in categories.split(",") if cat.strip()] if categories else []
+    noise_level_list = [nl.strip().lower() for nl in noise_levels.split(",") if nl.strip()] if noise_levels else []
+    group_type_list = [gt.strip().lower() for gt in group_types.split(",") if gt.strip()] if group_types else []
+    search_term = q.strip() if q and q.strip() else None
+
+    def _parse_date(value: Optional[str], label: str) -> Optional[datetime]:
+        if not value:
+            return None
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return _as_aware_utc(dt)
+        except Exception as exc:
+            logger.warning(f"Invalid {label} format: {value}, error: {exc}")
+            return None
+
+    return EventFilterContext(
+        now=now,
+        search_term=search_term,
+        category_list=category_list,
+        noise_level_list=noise_level_list,
+        group_type_list=group_type_list,
+        date_start=_parse_date(date_start, "date_start"),
+        date_end=_parse_date(date_end, "date_end"),
+    )
+
+
+def _build_event_filter_conditions(
+    filters: EventFilterContext,
+    *,
+    profile_id: Optional[UUID],
+    bookmarked_only: bool,
+    friends_only: bool,
+) -> tuple[List[str], Dict[str, Any], str, bool]:
+    conditions = ["e.start_at > :now"]
+    params: Dict[str, Any] = {"now": filters.now}
+    bookmark_join = ""
+
+    if bookmarked_only:
+        if not profile_id:
+            raise HTTPException(status_code=400, detail="profile_id is required when bookmarked_only is True")
+        bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
+        params["profile_id"] = profile_id
+
+    if friends_only:
+        if not profile_id:
+            raise HTTPException(status_code=400, detail="profile_id is required when friends_only is True")
+        params["profile_id"] = profile_id
+        conditions.append(FRIENDS_FILTER_SQL)
+
+    if filters.search_term:
+        conditions.append(
+            "(e.title ILIKE :search_term OR e.description ILIKE :search_term OR "
+            "e.venue_name ILIKE :search_term OR e.organizer_name ILIKE :search_term OR "
+            "e.city ILIKE :search_term)"
+        )
+        params["search_term"] = f"%{filters.search_term}%"
+
+    if filters.date_start:
+        conditions.append("e.end_at >= :date_start")
+        params["date_start"] = filters.date_start
+    if filters.date_end:
+        conditions.append("e.start_at <= :date_end")
+        params["date_end"] = filters.date_end
+
+    needs_category_join = bool(filters.category_list)
+    if filters.category_list:
+        category_conditions = " OR ".join([f"c.name ILIKE :cat{i}" for i in range(len(filters.category_list))])
+        conditions.append(f"({category_conditions})")
+        for i, cat in enumerate(filters.category_list):
+            params[f"cat{i}"] = f"%{cat}%"
+
+    if filters.noise_level_list:
+        noise_conditions = " OR ".join([f"e.noise_level = :noise{i}" for i in range(len(filters.noise_level_list))])
+        conditions.append(f"({noise_conditions})")
+        for i, nl in enumerate(filters.noise_level_list):
+            params[f"noise{i}"] = nl
+
+    if filters.group_type_list:
+        group_conditions = " OR ".join([f"e.group_type = :group{i}" for i in range(len(filters.group_type_list))])
+        conditions.append(f"({group_conditions})")
+        for i, gt in enumerate(filters.group_type_list):
+            params[f"group{i}"] = gt
+
+    return conditions, params, bookmark_join, needs_category_join
 
 
 class EventsResponse(BaseModel):
@@ -626,126 +947,47 @@ def list_events(
     group_types: Optional[str] = Query(None, description="Filter by group types (comma-separated, e.g., 'big_group,family')"),
     date_start: Optional[str] = Query(None, description="Start of date range (ISO timestamp)"),
     date_end: Optional[str] = Query(None, description="End of date range (ISO timestamp)"),
+    q: Optional[str] = Query(None, description="Full-text search across title, description, venue, organizer, and city"),
     bookmarked_only: bool = Query(False, description="Show only bookmarked events (requires profile_id)"),
+    friends_only: bool = Query(False, description="Show only events with friend activity (requires profile_id)"),
 ):
     """
     - If rank_by != 'score': DB-ordered page (no re-ranking).
     - If rank_by == 'score': pull a candidate pool, compute scores in-memory (classic or bandit), then paginate.
     """
+    if friends_only and not profile_id:
+        raise HTTPException(status_code=400, detail="profile_id is required when friends_only is True")
 
-    def _as_aware_utc(dt: datetime) -> datetime:
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    filters_ctx = _parse_event_filter_context(
+        categories=categories,
+        noise_levels=noise_levels,
+        group_types=group_types,
+        q=q,
+        date_start=date_start,
+        date_end=date_end,
+    )
+    conditions, base_params, bookmark_join, needs_category_join = _build_event_filter_conditions(
+        filters_ctx,
+        profile_id=profile_id,
+        bookmarked_only=bookmarked_only,
+        friends_only=friends_only,
+    )
+    where_sql = " AND ".join(conditions)
 
     logger.info(f"Fetching real events from database - page {page}, size {page_size}")
-    now = datetime.now(timezone.utc)
-    
-    # Parse date filters
-    date_start_dt = None
-    date_end_dt = None
-    if date_start:
-        try:
-            date_start_dt = datetime.fromisoformat(date_start.replace('Z', '+00:00'))
-            if date_start_dt.tzinfo is None:
-                date_start_dt = date_start_dt.replace(tzinfo=timezone.utc)
-        except Exception as e:
-            logger.warning(f"Invalid date_start format: {date_start}, error: {e}")
-    
-    if date_end:
-        try:
-            date_end_dt = datetime.fromisoformat(date_end.replace('Z', '+00:00'))
-            if date_end_dt.tzinfo is None:
-                date_end_dt = date_end_dt.replace(tzinfo=timezone.utc)
-        except Exception as e:
-            logger.warning(f"Invalid date_end format: {date_end}, error: {e}")
-    
-    # Parse categories (comma-separated)
-    category_list = []
-    if categories:
-        category_list = [cat.strip() for cat in categories.split(',') if cat.strip()]
-    
-    # Parse noise levels (comma-separated)
-    noise_level_list = []
-    if noise_levels:
-        noise_level_list = [nl.strip().lower() for nl in noise_levels.split(',') if nl.strip()]
-    
-    group_type_list = []
-    if group_types:
-        group_type_list = [gt.strip().lower() for gt in group_types.split(',') if gt.strip()]
 
     with engine.connect() as conn:
-        # Build total count query with optional category and noise level filters
-        where_conditions = ["e.start_at > :now"]
-        count_params = {"now": now}
-        
-        # Add bookmark filter
-        if bookmarked_only:
-            if not profile_id:
-                raise HTTPException(status_code=400, detail="profile_id is required when bookmarked_only is True")
-            where_conditions.append("b.profile_id = :profile_id")
-            count_params["profile_id"] = profile_id
-        
-        # Add date range filters
-        if date_start_dt:
-            where_conditions.append("e.end_at >= :date_start")
-            count_params["date_start"] = date_start_dt
-        if date_end_dt:
-            where_conditions.append("e.start_at <= :date_end")
-            count_params["date_end"] = date_end_dt
-        
-        if category_list:
-            # Build OR conditions for multiple categories (partial match)
-            category_conditions = " OR ".join([
-                f"c.name ILIKE :cat{i}" for i in range(len(category_list))
-            ])
-            where_conditions.append(f"({category_conditions})")
-            for i, cat in enumerate(category_list):
-                count_params[f"cat{i}"] = f"%{cat}%"
-        
-        if noise_level_list:
-            # Build OR conditions for multiple noise levels
-            noise_conditions = " OR ".join([
-                f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
-            ])
-            where_conditions.append(f"({noise_conditions})")
-            for i, nl in enumerate(noise_level_list):
-                count_params[f"noise{i}"] = nl
-        
-        if group_type_list:
-            # Build OR conditions for multiple group types
-            group_conditions = " OR ".join([
-                f"e.group_type = :group{i}" for i in range(len(group_type_list))
-            ])
-            where_conditions.append(f"({group_conditions})")
-            for i, gt in enumerate(group_type_list):
-                count_params[f"group{i}"] = gt
-        
-        # Build final count SQL with bookmark join if needed
-        bookmark_join = ""
-        if bookmarked_only:
-            bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
-        
-        if category_list or bookmarked_only:
-            count_sql = f"""
-                set search_path=app,public; 
-                SELECT COUNT(*) 
-                FROM events e
-                {bookmark_join}
-                LEFT JOIN categories c ON c.id = e.category_id
-                WHERE {' AND '.join(where_conditions)}
-            """
-        else:
-            count_sql = f"""
-                set search_path=app,public; 
-                SELECT COUNT(*) 
-                FROM events e
-                {bookmark_join}
-                WHERE {' AND '.join(where_conditions)}
-            """
-        
-        total_count = conn.execute(
-            text(count_sql),
-            count_params,
-        ).scalar_one()
+        category_join = "LEFT JOIN categories c ON c.id = e.category_id" if needs_category_join else ""
+        count_joins = " ".join(part for part in [bookmark_join, category_join] if part)
+        count_sql = f"""
+            set search_path=app,public; 
+            SELECT COUNT(*) 
+            FROM events e
+            {count_joins}
+            WHERE {where_sql}
+        """
+
+        total_count = conn.execute(text(count_sql), base_params).scalar_one()
 
         # -------------------------------
         # Non-score ordering (DB handles it)
@@ -764,52 +1006,13 @@ def list_events(
             else:
                 order_clause = "ORDER BY e.start_at ASC"
 
-            # Build filter conditions for categories and noise levels
-            filters = []
-            params = {"now": now, "limit": page_size, "offset": (page - 1) * page_size, "lat": lat, "lon": lon}
-            
-            # Add bookmark filter
-            bookmark_join = ""
-            if bookmarked_only:
-                bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
-                filters.append("b.profile_id = :profile_id")
-                params["profile_id"] = profile_id
-            
-            # Add date range filters
-            if date_start_dt:
-                filters.append("e.end_at >= :date_start")
-                params["date_start"] = date_start_dt
-            if date_end_dt:
-                filters.append("e.start_at <= :date_end")
-                params["date_end"] = date_end_dt
-            
-            if category_list:
-                category_conditions = " OR ".join([
-                    f"c.name ILIKE :cat{i}" for i in range(len(category_list))
-                ])
-                filters.append(f"({category_conditions})")
-                for i, cat in enumerate(category_list):
-                    params[f"cat{i}"] = f"%{cat}%"
-            
-            if noise_level_list:
-                noise_conditions = " OR ".join([
-                    f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
-                ])
-                filters.append(f"({noise_conditions})")
-                for i, nl in enumerate(noise_level_list):
-                    params[f"noise{i}"] = nl
-            
-            if group_type_list:
-                group_conditions = " OR ".join([
-                    f"e.group_type = :group{i}" for i in range(len(group_type_list))
-                ])
-                filters.append(f"({group_conditions})")
-                for i, gt in enumerate(group_type_list):
-                    params[f"group{i}"] = gt
-            
-            filter_clause = ""
-            if filters:
-                filter_clause = "AND " + " AND ".join(filters)
+            params = {
+                **base_params,
+                "limit": page_size,
+                "offset": (page - 1) * page_size,
+                "lat": lat,
+                "lon": lon,
+            }
             
             sql = f"""
             set search_path=app,public;
@@ -833,7 +1036,7 @@ def list_events(
             FROM events e
             {bookmark_join}
             LEFT JOIN categories c ON c.id = e.category_id
-            WHERE e.start_at > :now {filter_clause}
+            WHERE {where_sql}
             {order_clause}
             LIMIT :limit OFFSET :offset
             """
@@ -843,25 +1046,56 @@ def list_events(
                 params,
             ).mappings().all()
 
-            items = [
-                EventOut(
-                    id=str(r["id"]),
-                    title=r["title"],
-                    start_at=r["start_at"],
-                    end_at=r["end_at"],
-                    url=r["url"],
-                    category=r["category"] or "Other",
-                    venue_name=r["venue_name"] or "TBD",
-                    city=r["city"] or "Baltimore",
-                    state=r["state"] or "MD",
-                    provider=r["provider"],
-                    organizer_name=r["organizer_name"],
-                    distance_mi=float(r["distance_mi"]) if r["distance_mi"] is not None else None,
-                    score=0.0,
-                    explanations=None,
+            friend_activity_map: Dict[str, Dict[str, Any]] = {}
+            if profile_id:
+                friend_activity_map = _fetch_friend_event_activity(
+                    profile_id,
+                    [str(r["id"]) for r in rows],
+                    conn=conn,
                 )
-                for r in rows
-            ]
+
+            items = []
+            for r in rows:
+                eid = str(r["id"])
+                friend_info = friend_activity_map.get(eid)
+                friend_items = None
+                friend_reason = None
+                if friend_info:
+                    friend_items = [
+                        FriendActivityItem(
+                            profile_id=activity["profile_id"],
+                            display_name=activity.get("display_name"),
+                            username=activity.get("username"),
+                            status=activity["status"],
+                        )
+                        for activity in friend_info.get("activities", [])
+                    ] or None
+                    friend_reason = friend_info.get("reason")
+
+                items.append(
+                    EventOut(
+                        id=eid,
+                        title=r["title"],
+                        start_at=r["start_at"],
+                        end_at=r["end_at"],
+                        url=r["url"],
+                        category=r["category"] or "Other",
+                        venue_name=r["venue_name"] or "TBD",
+                        city=r["city"] or "Baltimore",
+                        state=r["state"] or "MD",
+                        provider=r["provider"],
+                        organizer_name=r["organizer_name"],
+                        distance_mi=float(r["distance_mi"]) if r["distance_mi"] is not None else None,
+                        score=0.0,
+                        explanations=None,
+                        friends_attending=friend_info.get("friends_attending", 0) if friend_info else 0,
+                        friends_interested=friend_info.get("friends_interested", 0) if friend_info else 0,
+                        friends_attended=friend_info.get("friends_attended", 0) if friend_info else 0,
+                        friends_bookmarked=friend_info.get("friends_bookmarked", 0) if friend_info else 0,
+                        friend_activity=friend_items,
+                        friend_recommendation_reason=friend_reason,
+                    )
+                )
 
             total_pages = (total_count + page_size - 1) // page_size
             return EventsResponse(
@@ -878,51 +1112,7 @@ def list_events(
         candidate_limit = min(500, max(200, page_size * 10))
         
         # Build filter conditions for categories and noise levels
-        score_filters = []
-        base_params = {"now": now, "limit": candidate_limit, "lat": lat, "lon": lon}
-        
-        # Add bookmark filter
-        score_bookmark_join = ""
-        if bookmarked_only:
-            score_bookmark_join = "INNER JOIN bookmarks b ON b.event_id = e.id"
-            score_filters.append("b.profile_id = :profile_id")
-            base_params["profile_id"] = profile_id
-        
-        # Add date range filters
-        if date_start_dt:
-            score_filters.append("e.end_at >= :date_start")
-            base_params["date_start"] = date_start_dt
-        if date_end_dt:
-            score_filters.append("e.start_at <= :date_end")
-            base_params["date_end"] = date_end_dt
-        
-        if category_list:
-            category_conditions = " OR ".join([
-                f"c.name ILIKE :cat{i}" for i in range(len(category_list))
-            ])
-            score_filters.append(f"({category_conditions})")
-            for i, cat in enumerate(category_list):
-                base_params[f"cat{i}"] = f"%{cat}%"
-        
-        if noise_level_list:
-            noise_conditions = " OR ".join([
-                f"e.noise_level = :noise{i}" for i in range(len(noise_level_list))
-            ])
-            score_filters.append(f"({noise_conditions})")
-            for i, nl in enumerate(noise_level_list):
-                base_params[f"noise{i}"] = nl
-        
-        if group_type_list:
-            group_conditions = " OR ".join([
-                f"e.group_type = :group{i}" for i in range(len(group_type_list))
-            ])
-            score_filters.append(f"({group_conditions})")
-            for i, gt in enumerate(group_type_list):
-                base_params[f"group{i}"] = gt
-        
-        filter_clause = ""
-        if score_filters:
-            filter_clause = "AND " + " AND ".join(score_filters)
+        base_score_params = {**base_params, "limit": candidate_limit, "lat": lat, "lon": lon}
         
         base_sql = f"""
         set search_path=app,public;
@@ -932,9 +1122,9 @@ def list_events(
             CASE
                 WHEN e.lat IS NOT NULL AND e.lon IS NOT NULL THEN
                     CAST(6371 * acos(
-                        cos(radians(39.3299013)) * cos(radians(e.lat)) * 
-                        cos(radians(e.lon) - radians(-76.6230926)) + 
-                        sin(radians(39.3299013)) * sin(radians(e.lat))
+                        cos(radians(:lat)) * cos(radians(e.lat)) * 
+                        cos(radians(e.lon) - radians(:lon)) + 
+                        sin(radians(:lat)) * sin(radians(e.lat))
                     ) * 0.621371 AS DECIMAL(10,1))
                 WHEN e.city = 'Baltimore' THEN 0.5
                 WHEN e.city ILIKE '%towson%' THEN 5.2
@@ -944,22 +1134,25 @@ def list_events(
                 ELSE 5.0
             END AS distance_mi
         FROM events e
-        {score_bookmark_join}
+        {bookmark_join}
         LEFT JOIN categories c ON c.id = e.category_id
-        WHERE e.start_at > :now {filter_clause}
+        WHERE {where_sql}
         ORDER BY e.start_at ASC, e.provider ASC
         LIMIT :limit
         """
         
         rows = conn.execute(
             text(base_sql),
-            base_params,
+            base_score_params,
         ).mappings().all()
 
         if not rows:
             return EventsResponse(items=[], total=0, page=page, page_size=page_size, total_pages=0)
 
         ev_ids = [str(r["id"]) for r in rows]
+        friend_activity_map: Dict[str, Dict[str, Any]] = {}
+        if profile_id:
+            friend_activity_map = _fetch_friend_event_activity(profile_id, ev_ids, conn=conn)
         ev_matrix = load_event_interest_matrix(ev_ids)
 
         profile_vec: Dict[str, float] = {}
@@ -974,6 +1167,7 @@ def list_events(
         fb_interest_map: Dict[str, float] = fetch_feedback_interest_map(profile_id) if profile_id else {}
         fb_grouptype_map: Dict[str, float] = fetch_feedback_grouptype_map(profile_id) if profile_id else {}
 
+        now = filters_ctx.now
         scored: List[EventOut] = []
         for r in rows:
             eid = str(r["id"])
@@ -1015,6 +1209,26 @@ def list_events(
                     fb_grouptype_map=fb_grouptype_map,        # NEW
                 )
 
+            friend_info = friend_activity_map.get(eid) if profile_id else None
+            friend_reason = None
+            friend_items = None
+            if friend_info:
+                score_val += _friend_score_boost(friend_info)
+                friend_reason = friend_info.get("reason")
+                if friend_reason:
+                    if explanations is None:
+                        explanations = []
+                    explanations.append(friend_reason)
+                friend_items = [
+                    FriendActivityItem(
+                        profile_id=activity["profile_id"],
+                        display_name=activity.get("display_name"),
+                        username=activity.get("username"),
+                        status=activity["status"],
+                    )
+                    for activity in friend_info.get("activities", [])
+                ] or None
+
             scored.append(
                 EventOut(
                     id=eid,
@@ -1031,6 +1245,12 @@ def list_events(
                     distance_mi=distance,
                     score=float(score_val),
                     explanations=explanations,
+                    friends_attending=friend_info.get("friends_attending", 0) if friend_info else 0,
+                    friends_interested=friend_info.get("friends_interested", 0) if friend_info else 0,
+                    friends_attended=friend_info.get("friends_attended", 0) if friend_info else 0,
+                    friends_bookmarked=friend_info.get("friends_bookmarked", 0) if friend_info else 0,
+                    friend_activity=friend_items,
+                    friend_recommendation_reason=friend_reason,
                 )
             )
 
@@ -1040,7 +1260,7 @@ def list_events(
         page_items = scored[start:end]
 
         # Use filtered count if we filtered by categories
-        filtered_total = len(scored) if category_list else total_count
+        filtered_total = len(scored) if filters_ctx.category_list else total_count
         total_pages = (filtered_total + page_size - 1) // page_size
         return EventsResponse(
             items=page_items,
@@ -1781,33 +2001,38 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
     """
     [B2] Get the catalog of all available interests.
     """
-    # Use real database data (database is working again)
-    logger.info("Fetching real interests from database")
-        
-    _validate_profile_id_header(x_profile_id)
+    try:
+        # Use real database data (database is working again)
+        logger.info("Fetching real interests from database")
+            
+        _validate_profile_id_header(x_profile_id)
 
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            SELECT id, slug, name, description, icon, color
-            FROM interests
-            ORDER BY name
-            """
-        )
-    ).mappings().all()
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    set search_path=app,public;
+                    SELECT id, slug, name, description, icon, color
+                    FROM interests
+                    ORDER BY name
+                    """
+                )
+            ).mappings().all()
 
-    return [
-        InterestOut(
-            id=r["id"],
-            slug=r["slug"] or "",
-            name=r["name"],
-            description=r["description"],
-            icon=r["icon"],
-            color=r["color"],
-        )
-        for r in rows
-    ]
+        return [
+            InterestOut(
+                id=r["id"],
+                slug=r["slug"] or "",
+                name=r["name"],
+                description=r["description"],
+                icon=r["icon"],
+                color=r["color"],
+            )
+            for r in rows
+        ]
+    except Exception as e:
+        logger.error(f"Failed to fetch interests: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch interests: {str(e)}")
 
 
 
@@ -1938,16 +2163,18 @@ def get_profile_interests(
         header_profile_id = _validate_profile_id_header(x_profile_id)
         effective_profile_id = header_profile_id if header_profile_id else profile_id
 
-        # Check if profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": effective_profile_id},
-        ).fetchone()
-        
-        if not profile_check:
-            # Profile doesn't exist yet, return empty interests (not an error)
-            logger.info(f"Profile {effective_profile_id} not found, returning empty interests")
-            return UserInterestsResponse(interests=[])
+        # Use a single connection for both queries to avoid pool exhaustion
+        with engine.connect() as conn:
+            # Check if profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": effective_profile_id},
+            ).fetchone()
+            
+            if not profile_check:
+                # Profile doesn't exist yet, return empty interests (not an error)
+                logger.info(f"Profile {effective_profile_id} not found, returning empty interests")
+                return UserInterestsResponse(interests=[])
 
         # Use a connection context to ensure proper result handling
         with engine.connect() as conn:
@@ -1976,6 +2203,7 @@ def get_profile_interests(
             ]
         return UserInterestsResponse(interests=interests)
     except HTTPException:
+        # Re-raise HTTP exceptions (like 404) as-is
         raise
     except Exception as e:
         logger.error(f"Error fetching profile interests: {str(e)}", exc_info=True)
@@ -2921,6 +3149,512 @@ def remove_attendance(
         raise HTTPException(status_code=500, detail=f"Failed to remove attendance: {str(e)}")
 
 
+# === Reminders Endpoints ===
+class ReminderCreate(BaseModel):
+    """Request body for creating a reminder"""
+    reminder_minutes: int = Field(
+        24 * 60,
+        ge=1,
+        description="Minutes before event start to send reminder (default: 24 hours)",
+    )
+
+
+class ReminderResponse(BaseModel):
+    """Response for reminder operations"""
+    id: UUID
+    profile_id: UUID
+    event_id: str
+    reminder_minutes: int
+    notified: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+@app.post("/profiles/{profile_id}/reminders/{event_id}", status_code=200, response_model=ReminderResponse, tags=["Profiles", "Reminders"])
+def add_reminder(
+    profile_id: UUID,
+    event_id: str,
+    reminder: ReminderCreate,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Create or update a reminder for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Verify profile and event exist
+    profile_check = run_sql(
+        text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+        {"pid": effective_profile_id},
+    ).fetchone()
+    if not profile_check:
+        raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
+    
+    event_check = run_sql(
+        text("set search_path=app,public; SELECT id, start_at FROM events WHERE id::text = :eid"),
+        {"eid": event_id},
+    ).mappings().first()
+    if not event_check:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    
+    # Check if event is in the past
+    event_start = event_check["start_at"]
+    if isinstance(event_start, str):
+        event_start = datetime.fromisoformat(event_start.replace('Z', '+00:00'))
+    
+    # Compare with current time
+    now = datetime.now(timezone.utc)
+    if isinstance(event_start, datetime):
+        if event_start.tzinfo is None:
+            event_start = event_start.replace(tzinfo=timezone.utc)
+        if event_start < now:
+            raise HTTPException(status_code=400, detail="Cannot set reminder for past events")
+    
+    # Upsert reminder
+    try:
+        result = run_sql(
+            text("""
+                set search_path=app,public;
+                INSERT INTO reminders (id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at)
+                SELECT gen_random_uuid(), :pid, id, :minutes, false, now(), now()
+                FROM events WHERE id::text = :eid
+                ON CONFLICT (profile_id, event_id)
+                DO UPDATE SET 
+                    reminder_minutes = EXCLUDED.reminder_minutes,
+                    notified = false,
+                    updated_at = now()
+                RETURNING id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at
+            """),
+            {"pid": effective_profile_id, "eid": event_id, "minutes": reminder.reminder_minutes},
+        ).mappings().first()
+        
+        return ReminderResponse(
+            id=result["id"],
+            profile_id=result["profile_id"],
+            event_id=str(result["event_id"]),
+            reminder_minutes=result["reminder_minutes"],
+            notified=result["notified"],
+            created_at=result["created_at"],
+            updated_at=result["updated_at"],
+        )
+    except Exception as e:
+        logger.error(f"Error creating reminder: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to create reminder: {str(e)}")
+
+
+@app.get("/profiles/{profile_id}/reminders/{event_id}", response_model=ReminderResponse, tags=["Profiles", "Reminders"])
+def get_reminder(
+    profile_id: UUID,
+    event_id: str,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Get reminder for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    reminder = run_sql(
+        text("""
+            set search_path=app,public;
+            SELECT id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at
+            FROM reminders
+            WHERE profile_id = :pid AND event_id::text = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    ).mappings().first()
+    
+    if not reminder:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    
+    return ReminderResponse(
+        id=reminder["id"],
+        profile_id=reminder["profile_id"],
+        event_id=str(reminder["event_id"]),
+        reminder_minutes=reminder["reminder_minutes"],
+        notified=reminder["notified"],
+        created_at=reminder["created_at"],
+        updated_at=reminder["updated_at"],
+    )
+
+
+@app.delete("/profiles/{profile_id}/reminders/{event_id}", status_code=200, tags=["Profiles", "Reminders"])
+def remove_reminder(
+    profile_id: UUID,
+    event_id: str,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Remove a reminder for an event"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    result = run_sql(
+        text("""
+            set search_path=app,public;
+            DELETE FROM reminders
+            WHERE profile_id = :pid AND event_id::text = :eid
+        """),
+        {"pid": effective_profile_id, "eid": event_id},
+    )
+    
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    
+    return {"message": "Reminder removed successfully", "profile_id": str(effective_profile_id), "event_id": str(event_id)}
+
+
+@app.get("/profiles/{profile_id}/reminders", response_model=List[ReminderResponse], tags=["Profiles", "Reminders"])
+def get_user_reminders(
+    profile_id: UUID,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Get all reminders for a user"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    # Fetch all data within the transaction to avoid cursor closure issues
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(
+            text("""
+                set search_path=app,public;
+                SELECT r.id, r.profile_id, r.event_id, r.reminder_minutes, r.notified, r.created_at, r.updated_at
+                FROM reminders r
+                JOIN events e ON e.id = r.event_id
+                WHERE r.profile_id = :pid
+                AND e.start_at > now()
+                ORDER BY e.start_at ASC
+            """),
+            {"pid": effective_profile_id},
+        )
+        # Fetch all rows while connection is still open
+        all_rows = result.fetchall()
+        reminders = [dict(row._mapping) for row in all_rows]
+    
+    return [
+        ReminderResponse(
+            id=r["id"],
+            profile_id=r["profile_id"],
+            event_id=str(r["event_id"]),
+            reminder_minutes=r["reminder_minutes"],
+            notified=r["notified"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+        for r in reminders
+    ]
+
+
+@app.get("/events/batch", response_model=List[EventOut], tags=["Events"])
+def get_events_batch(
+    event_ids: str = Query(..., description="Comma-separated list of event IDs"),
+):
+    """Get multiple events by their IDs (for reminder checking)"""
+    try:
+        # Parse event IDs
+        if not event_ids or not event_ids.strip():
+            return []
+        
+        id_list = [eid.strip() for eid in event_ids.split(',') if eid.strip()]
+        if not id_list:
+            return []
+        
+        # Limit to prevent SQL injection and performance issues
+        if len(id_list) > 100:
+            raise HTTPException(status_code=400, detail="Too many event IDs (max 100)")
+        
+        # Build query with IN clause
+        # Use engine.begin() to ensure proper transaction handling and connection management
+        with engine.begin() as conn:
+            # Use IN clause with tuple for better compatibility
+            # Convert UUID strings to proper format
+            placeholders = ','.join([f':id{i}' for i in range(len(id_list))])
+            params = {f'id{i}': eid for i, eid in enumerate(id_list)}
+            
+            try:
+                # Fetch all results immediately while connection is open
+                result = conn.execution_options(stream_results=False).execute(
+                    text(f"""
+                        set search_path=app,public;
+                        SELECT e.id, e.title, e.description, e.start_at, e.end_at, e.url,
+                               c.name AS category, e.venue_name, e.city, e.state,
+                               e.provider, e.organizer_name, e.group_type, e.noise_level,
+                               e.street, e.postal_code, e.lat, e.lon
+                        FROM events e
+                        LEFT JOIN categories c ON c.id = e.category_id
+                        WHERE e.id::text IN ({placeholders})
+                        ORDER BY e.start_at ASC
+                    """),
+                    params,
+                )
+                # Fetch all rows immediately to avoid cursor closure issues
+                all_rows = result.fetchall()
+                # Convert to list of dicts while connection is still open
+                result_list = [dict(row._mapping) for row in all_rows]
+            except Exception as sql_error:
+                logger.error(f"SQL error in get_events_batch: {str(sql_error)}", exc_info=True)
+                raise HTTPException(status_code=500, detail=f"Database error: {str(sql_error)}")
+            
+            events = []
+            for r in result_list:
+                # Build formatted address if available
+                formatted_address = None
+                if r.get("street") or r.get("city"):
+                    parts = []
+                    if r.get("street"):
+                        parts.append(r["street"])
+                    if r.get("city"):
+                        parts.append(r["city"])
+                    if r.get("state"):
+                        parts.append(r["state"])
+                    if r.get("postal_code"):
+                        parts.append(r["postal_code"])
+                    formatted_address = ", ".join(parts)
+                
+                events.append(EventOut(
+                    id=str(r["id"]),
+                    title=r["title"],
+                    description=r.get("description"),
+                    start_at=r["start_at"],
+                    end_at=r.get("end_at"),
+                    url=r.get("url"),
+                    category=r.get("category"),
+                    venue_name=r.get("venue_name"),
+                    city=r.get("city"),
+                    state=r.get("state"),
+                    provider=r.get("provider"),
+                    organizer_name=r.get("organizer_name"),
+                    distance_mi=None,
+                    score=0.0,
+                    explanations=None,
+                    street=r.get("street"),
+                    postal_code=r.get("postal_code"),
+                    formatted_address=formatted_address,
+                    lat=float(r["lat"]) if r.get("lat") else None,
+                    lon=float(r["lon"]) if r.get("lon") else None,
+                ))
+            
+            return events
+    except Exception as e:
+        logger.error(f"Error fetching events batch: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch events: {str(e)}")
+
+
+@app.post("/profiles/{profile_id}/reminders/{event_id}/notify", status_code=200, tags=["Profiles", "Reminders"])
+def send_reminder_notification(
+    profile_id: UUID,
+    event_id: str,
+    x_profile_id: Optional[str] = Header(None, description="Alternative way to provide profile ID"),
+):
+    """Send reminder notification (email + mark as notified)"""
+    header_profile_id = _validate_profile_id_header(x_profile_id)
+    effective_profile_id = header_profile_id if header_profile_id else profile_id
+    
+    try:
+        # Get reminder
+        reminder = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT r.id, r.profile_id, r.event_id, r.reminder_minutes, r.notified
+                FROM reminders r
+                WHERE r.profile_id = :pid AND r.event_id::text = :eid
+            """),
+            {"pid": effective_profile_id, "eid": event_id},
+        ).mappings().first()
+        
+        if not reminder:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        
+        # Get event details
+        event = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT e.id, e.title, e.description, e.start_at, e.end_at, e.url,
+                       e.venue_name, e.city, e.state, e.organizer_name
+                FROM events e
+                WHERE e.id::text = :eid
+            """),
+            {"eid": event_id},
+        ).mappings().first()
+        
+        if not event:
+            raise HTTPException(status_code=404, detail="Event not found")
+        
+        # Get user profile for email
+        profile = run_sql(
+            text("""
+                set search_path=app,public;
+                SELECT id, email, username, first_name, last_name
+                FROM profiles
+                WHERE id = :pid
+            """),
+            {"pid": effective_profile_id},
+        ).mappings().first()
+        
+        if not profile:
+            raise HTTPException(status_code=404, detail="Profile not found")
+        
+        # Send email notification
+        user_email = profile.get("email")
+        email_sent = False
+        if user_email:
+            try:
+                send_reminder_email(
+                    to_email=user_email,
+                    user_name=profile.get("first_name") or profile.get("username") or "User",
+                    event_title=event["title"],
+                    event_start=event["start_at"],
+                    event_venue=event.get("venue_name") or event.get("city") or "TBD",
+                    event_url=event.get("url"),
+                    reminder_minutes=reminder["reminder_minutes"],
+                )
+                email_sent = True
+                logger.info(f"Reminder email sent to {user_email} for event {event_id}")
+            except Exception as email_error:
+                logger.error(f"Failed to send reminder email: {str(email_error)}", exc_info=True)
+                # Don't fail the request if email fails, still mark as notified
+        
+        # Mark reminder as notified
+        run_sql(
+            text("""
+                set search_path=app,public;
+                UPDATE reminders
+                SET notified = true, updated_at = now()
+                WHERE id = :rid
+            """),
+            {"rid": reminder["id"]},
+        )
+        
+        return {
+            "message": "Reminder notification sent",
+            "email_sent": email_sent,
+            "profile_id": str(effective_profile_id),
+            "event_id": event_id,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error sending reminder notification: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to send reminder notification: {str(e)}")
+
+
+def send_reminder_email(
+    to_email: str,
+    user_name: str,
+    event_title: str,
+    event_start: datetime,
+    event_venue: str,
+    event_url: Optional[str],
+    reminder_minutes: int,
+):
+    """Send reminder email using SMTP"""
+    import smtplib
+    from email.mime.text import MIMEText
+    from email.mime.multipart import MIMEMultipart
+    
+    # Get email configuration from environment
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+    smtp_from = os.getenv("SMTP_FROM", smtp_user)
+    
+    if not smtp_user or not smtp_password:
+        logger.warning("SMTP not configured, skipping email send")
+        return
+    
+    # Format event start time
+    if event_start.tzinfo is None:
+        event_start = event_start.replace(tzinfo=timezone.utc)
+    event_time_str = event_start.strftime("%A, %B %d, %Y at %I:%M %p")
+    
+    # Format reminder time
+    if reminder_minutes < 60:
+        reminder_str = f"{reminder_minutes} minutes"
+    else:
+        hours = reminder_minutes // 60
+        reminder_str = f"{hours} hour{'s' if hours > 1 else ''}"
+    
+    # Create email
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = f"🔔 Event Reminder: {event_title}"
+    msg['From'] = smtp_from
+    msg['To'] = to_email
+    
+    # Email body
+    text_content = f"""
+Hi {user_name},
+
+This is a reminder that "{event_title}" starts in {reminder_str}.
+
+Event Details:
+- Title: {event_title}
+- Start Time: {event_time_str}
+- Location: {event_venue}
+"""
+    if event_url:
+        text_content += f"- More Info: {event_url}\n"
+    
+    text_content += "\nDon't miss out!\n\n- Baltimore Buzz"
+    
+    html_content = f"""
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; }}
+        .container {{ max-width: 600px; margin: 0 auto; padding: 20px; }}
+        .header {{ background-color: #FFD700; padding: 20px; text-align: center; border-radius: 5px 5px 0 0; }}
+        .content {{ background-color: #f9f9f9; padding: 20px; border-radius: 0 0 5px 5px; }}
+        .event-title {{ font-size: 24px; font-weight: bold; color: #2c3e50; margin: 20px 0; }}
+        .event-details {{ background-color: white; padding: 15px; border-radius: 5px; margin: 15px 0; }}
+        .event-detail {{ margin: 10px 0; }}
+        .button {{ display: inline-block; padding: 12px 24px; background-color: #FFD700; color: #333; text-decoration: none; border-radius: 5px; font-weight: bold; margin-top: 15px; }}
+        .footer {{ text-align: center; margin-top: 20px; color: #666; font-size: 12px; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔔 Event Reminder</h1>
+        </div>
+        <div class="content">
+            <p>Hi {user_name},</p>
+            <p>This is a reminder that <strong>"{event_title}"</strong> starts in <strong>{reminder_str}</strong>.</p>
+            
+            <div class="event-details">
+                <div class="event-title">{event_title}</div>
+                <div class="event-detail"><strong>Start Time:</strong> {event_time_str}</div>
+                <div class="event-detail"><strong>Location:</strong> {event_venue}</div>
+"""
+    if event_url:
+        html_content += f'                <div class="event-detail"><a href="{event_url}" class="button">View Event Details</a></div>'
+    
+    html_content += """
+            </div>
+            
+            <p>Don't miss out!</p>
+        </div>
+        <div class="footer">
+            <p>Baltimore Buzz - Discover Amazing Events</p>
+        </div>
+    </div>
+</body>
+</html>
+"""
+    
+    # Attach parts
+    msg.attach(MIMEText(text_content, 'plain'))
+    msg.attach(MIMEText(html_content, 'html'))
+    
+    # Send email
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+        logger.info(f"Reminder email sent successfully to {to_email}")
+    except Exception as e:
+        logger.error(f"Failed to send email: {str(e)}", exc_info=True)
+        raise
+
+
 class FeedbackCreate(BaseModel):
     """Request body for creating/updating feedback"""
     profile_id: UUID = Field(..., description="Profile ID")
@@ -3072,55 +3806,65 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
     Triggers learning updates for user preferences and bandit algorithm.
     """
     try:
-        # Convert profile_id string to UUID
+        # Convert profile_id to UUID if necessary (Pydantic already validates, but keep defensive)
+        raw_profile_id = feedback_data.profile_id
         try:
-            profile_uuid = UUID(feedback_data.profile_id)
+            if isinstance(feedback_data.profile_id, str):
+                profile_uuid = UUID(feedback_data.profile_id)
+            else:
+                profile_uuid = feedback_data.profile_id
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid profile ID format: {feedback_data.profile_id}")
         
-        # Verify profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": profile_uuid},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
+        with engine.begin() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": profile_uuid},
+            ).fetchone()
+            if not profile_check:
+                logger.warning(f"Profile {profile_uuid} not found")
+                raise HTTPException(status_code=404, detail=f"Profile {feedback_data.profile_id} not found")
 
-        # Verify event exists
-        event_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
-            {"eid": feedback_data.event_id},
-        ).fetchone()
-        if not event_check:
-            raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
+            # Verify event exists
+            event_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM events WHERE id::text = :eid"),
+                {"eid": feedback_data.event_id},
+            ).fetchone()
+            if not event_check:
+                logger.warning(f"Event {feedback_data.event_id} not found")
+                raise HTTPException(status_code=404, detail=f"Event {feedback_data.event_id} not found")
 
-        # Upsert feedback
-        result = run_sql(
-            text("""
-                set search_path=app,public;
-                INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
-                SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
-                FROM events e WHERE e.id::text = :eid
-                ON CONFLICT (profile_id, event_id)
-                DO UPDATE SET 
-                    rating = EXCLUDED.rating,
-                    review_text = EXCLUDED.review_text,
-                    would_recommend = EXCLUDED.would_recommend,
-                    updated_at = now()
-                RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
-            """),
-            {
-                "pid": profile_uuid,
-                "eid": feedback_data.event_id,
-                "rating": feedback_data.rating,
-                "review_text": feedback_data.review_text,
-                "would_recommend": feedback_data.would_recommend,
-            },
-        ).fetchone()
+            # Upsert feedback
+            logger.info(f"Upserting feedback...")
+            result = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO feedback (id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at)
+                    SELECT gen_random_uuid(), :pid, e.id, :rating, :review_text, :would_recommend, now(), now()
+                    FROM events e WHERE e.id::text = :eid
+                    ON CONFLICT (profile_id, event_id)
+                    DO UPDATE SET 
+                        rating = EXCLUDED.rating,
+                        review_text = EXCLUDED.review_text,
+                        would_recommend = EXCLUDED.would_recommend,
+                        updated_at = now()
+                    RETURNING id, profile_id, event_id, rating, review_text, would_recommend, created_at, updated_at
+                """),
+                {
+                    "pid": profile_uuid,
+                    "eid": feedback_data.event_id,
+                    "rating": feedback_data.rating,
+                    "review_text": feedback_data.review_text,
+                    "would_recommend": feedback_data.would_recommend,
+                },
+            ).fetchone()
+            logger.info(f"Upsert result: {result}")
 
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to create/update feedback")
+            if not result:
+                raise HTTPException(status_code=500, detail="Failed to create/update feedback")
 
+        # Trigger learning updates (log errors but don't fail the request)
         try:
             process_feedback_learning(
                 profile_id=profile_uuid,
@@ -3128,13 +3872,14 @@ def create_or_update_feedback(feedback_data: FeedbackCreate):
                 rating=feedback_data.rating
             )
         except Exception as e:
-            # Log the error but don't fail the feedback submission
-            logger.warning(f"Learning update failed: {e}")
+            # Log the error with full traceback but don't fail the feedback submission
+            import traceback
+            logger.error(f"Learning update failed for profile {profile_uuid}, event {feedback_data.event_id}: {e}\n{traceback.format_exc()}")
 
         return FeedbackResponse(
             id=result[0],
             profile_id=result[1],
-            event_id=result[2],
+            event_id=str(result[2]),
             rating=result[3],
             review_text=result[4],
             would_recommend=result[5],
@@ -3160,39 +3905,41 @@ def get_feedback(
     Used for QA/UI display of user's feedback history.
     """
     try:
-        # Verify profile exists
-        profile_check = run_sql(
-            text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
-            {"pid": profile_id},
-        ).fetchone()
-        if not profile_check:
-            raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
+        # Use a single connection for all queries to avoid pool exhaustion
+        with engine.connect() as conn:
+            # Verify profile exists
+            profile_check = conn.execute(
+                text("set search_path=app,public; SELECT 1 FROM profiles WHERE id = :pid"),
+                {"pid": profile_id},
+            ).fetchone()
+            if not profile_check:
+                raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
 
-        # Get feedback with event titles, sorted by newest first
-        rows = run_sql(
-            text("""
-                set search_path=app,public;
-                SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
-                       f.would_recommend, f.created_at, f.updated_at
-                FROM feedback f
-                JOIN events e ON e.id = f.event_id
-                WHERE f.profile_id = :pid
-                ORDER BY f.created_at DESC
-                LIMIT :limit
-            """),
-            {"pid": profile_id, "limit": limit},
-        ).mappings().all()
+            # Get feedback with event titles, sorted by newest first
+            rows = conn.execute(
+                text("""
+                    set search_path=app,public;
+                    SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
+                           f.would_recommend, f.created_at, f.updated_at
+                    FROM feedback f
+                    JOIN events e ON e.id = f.event_id
+                    WHERE f.profile_id = :pid
+                    ORDER BY f.created_at DESC
+                    LIMIT :limit
+                """),
+                {"pid": profile_id, "limit": limit},
+            ).mappings().all()
 
-        # Get total count for this profile
-        total_count = run_sql(
-            text("set search_path=app,public; SELECT COUNT(*) FROM feedback WHERE profile_id = :pid"),
-            {"pid": profile_id},
-        ).scalar_one()
+            # Get total count for this profile
+            total_count = conn.execute(
+                text("set search_path=app,public; SELECT COUNT(*) FROM feedback WHERE profile_id = :pid"),
+                {"pid": profile_id},
+            ).scalar_one()
 
         items = [
             FeedbackItem(
                 id=r["id"],
-                event_id=r["event_id"],
+                event_id=str(r["event_id"]),
                 event_title=r["event_title"],
                 rating=r["rating"],
                 review_text=r["review_text"],
@@ -3208,6 +3955,7 @@ def get_feedback(
     except HTTPException:
         raise
     except Exception as e:
+        logger.error(f"Failed to get feedback: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to get feedback: {str(e)}")
 
 

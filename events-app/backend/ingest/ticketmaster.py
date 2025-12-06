@@ -3,16 +3,27 @@ Ticketmaster ingestion job implementation.
 
 This module handles fetching events from the Ticketmaster API
 and normalizing them to our unified schema.
+
+Design Notes:
+- Uses the Ticketmaster Discovery API v2
+- Implements Template Method pattern via BaseIngestJob
+- LLM classification is applied for category/noise refinement
 """
-import requests
+import math
 import os
+import logging
+import requests
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timedelta
-import logging
+
 from .base import BaseIngestJob, IngestJobParams
 from backend.classify import classify_event_category, classify_event_noise_level
 
 logger = logging.getLogger(__name__)
+
+# Baltimore (JHU) coordinates for distance calculation
+BALTIMORE_LAT = 39.3302
+BALTIMORE_LON = -76.6219
 
 
 class TicketmasterIngestJob(BaseIngestJob):
@@ -239,18 +250,26 @@ class TicketmasterIngestJob(BaseIngestJob):
         return sorted_images[0].get('url')
     
     def _calculate_distance(self, latitude: Optional[float], longitude: Optional[float]) -> Optional[float]:
-        """Calculate distance from Baltimore (simplified)."""
+        """
+        Calculate approximate distance from Baltimore in miles.
+        
+        Uses a simplified Euclidean distance calculation. For more accuracy
+        at larger distances, consider using the Haversine formula.
+        
+        Args:
+            latitude: Event latitude
+            longitude: Event longitude
+            
+        Returns:
+            Distance in miles, or None if coordinates not provided
+        """
         if not latitude or not longitude:
             return None
         
-        # Baltimore coordinates (JHU)
-        baltimore_lat, baltimore_lon = 39.3302, -76.6219
-        
-        # Simple distance calculation (not accurate for large distances)
-        import math
-        lat_diff = abs(latitude - baltimore_lat)
-        lon_diff = abs(longitude - baltimore_lon)
-        distance = math.sqrt(lat_diff**2 + lon_diff**2) * 69  # Rough miles
+        lat_diff = abs(latitude - BALTIMORE_LAT)
+        lon_diff = abs(longitude - BALTIMORE_LON)
+        # Approximate miles per degree at Baltimore's latitude (~69 miles/degree)
+        distance = math.sqrt(lat_diff**2 + lon_diff**2) * 69
         
         return round(distance, 2)
     
