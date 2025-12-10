@@ -57,15 +57,23 @@ export default function Home() {
   const { search } = useSearch();
   const { profileId, userInterests, isLoading: profileLoading } = useProfile();
 
-  // Redirect to login if not logged in (but wait for Clerk to load first)
+  // Redirect to login if not logged in (but wait for profile to load first)
   useEffect(() => {
     // Only redirect if profile has finished loading and there's no profileId
-    // This prevents redirecting before Clerk authentication is checked
+    // Add a small delay to avoid race condition after login/signup
     if (!profileLoading && !profileId && typeof window !== 'undefined') {
       // Check if we're already on login/signup page to avoid redirect loop
       const currentPath = window.location.pathname;
       if (!currentPath.startsWith('/login') && !currentPath.startsWith('/signup')) {
-        router.push('/login');
+        // Small delay to allow profile to initialize after login
+        const timer = setTimeout(() => {
+          // Double-check profileId hasn't been set in the meantime
+          const storedProfileId = localStorage.getItem('profile_id');
+          if (!storedProfileId) {
+            router.push('/login');
+          }
+        }, 500);
+        return () => clearTimeout(timer);
       }
     }
   }, [profileId, profileLoading, router]);

@@ -2923,12 +2923,19 @@ def get_user_activity(
                 {"pid": effective_profile_id, "now": now},
             ).mappings().all()
             
+            # Convert UUIDs to strings in all event dictionaries
+            def convert_event_dict(row):
+                d = dict(row)
+                if "id" in d and d["id"] is not None:
+                    d["id"] = str(d["id"])
+                return d
+            
             return {
                 "profile_id": str(effective_profile_id),
-                "bookmarked": [dict(r) for r in bookmarked_events],
-                "interested": [dict(r) for r in interested_events],
-                "attending": [dict(r) for r in attending_events],
-                "attended": [dict(r) for r in attended_events],
+                "bookmarked": [convert_event_dict(r) for r in bookmarked_events],
+                "interested": [convert_event_dict(r) for r in interested_events],
+                "attending": [convert_event_dict(r) for r in attending_events],
+                "attended": [convert_event_dict(r) for r in attended_events],
             }
     except HTTPException:
         raise
@@ -4550,7 +4557,7 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
                 username_check = run_sql(
                     text("SELECT id FROM profiles WHERE username = :username AND id != :id"),
                     {"username": request.username, "id": existing_profile["id"]}
-                ).fetchone()
+                ).mappings().first()
                 
                 if not username_check:
                     run_sql(
@@ -4633,19 +4640,23 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
         )
         
         # Initialize bandit state
-        dim = feature_dim()
-        identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
-        zero_vector = [0.0] * dim
-        
-        run_sql(
-            text("""
-                set search_path=app,public;
-                INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
-                VALUES (:profile_id, :dim, :a, :b, now())
-                ON CONFLICT (profile_id) DO NOTHING
-            """),
-            {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
-        )
+        try:
+            dim = feature_dim()
+            identity_matrix = [[1.0 if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+            zero_vector = [0.0] * dim
+            
+            run_sql(
+                text("""
+                    set search_path=app,public;
+                    INSERT INTO bandit_state (profile_id, dim, A, B, updated_at)
+                    VALUES (:profile_id, :dim, :a, :b, now())
+                    ON CONFLICT (profile_id) DO NOTHING
+                """),
+                {"profile_id": profile_id, "dim": dim, "a": json.dumps(identity_matrix), "b": json.dumps(zero_vector)},
+            )
+        except Exception as e:
+            # Log but don't fail authentication if bandit state initialization fails
+            logger.warning(f"Failed to initialize bandit state for profile {profile_id}: {str(e)}")
         
         return OAuthAuthResponse(
             profile_id=profile_id,
@@ -4656,9 +4667,17 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
             avatar_url=user_info.get("picture"),
             is_new_user=True
         )
+    except HTTPException:
+        # Re-raise HTTP exceptions (like 401 from verify_firebase_token)
+        raise
     except Exception as e:
-        logger.error(f"Firebase authentication error: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to authenticate with Firebase: {str(e)}")
+        # Log full traceback for debugging
+        logger.error(f"Firebase authentication error: {str(e)}", exc_info=True)
+        # Include more context in error message
+        error_detail = str(e)
+        if hasattr(e, '__class__'):
+            error_detail = f"{e.__class__.__name__}: {error_detail}"
+        raise HTTPException(status_code=500, detail=f"Failed to authenticate with Firebase: {error_detail}")
 
 
 @app.post("/auth/clerk", response_model=OAuthAuthResponse, tags=["Authentication"])

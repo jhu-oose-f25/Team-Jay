@@ -11,6 +11,7 @@ import { Loader2, Mail, Lock, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import { useProfile } from '@/contexts/profile-context';
 import { createUserAccount, signInUser } from '@/lib/firebase-auth-email';
+import { initializeSession } from '@/lib/auth-session';
 import { User as UserIcon } from 'lucide-react';
 import { PasswordRequirements } from '@/components/password-requirements';
 
@@ -136,12 +137,18 @@ export default function LoginPage() {
       // Store profile ID
       localStorage.setItem('profile_id', result.profileId);
 
-      // Reinitialize profile context
+      // Initialize session tracking (3 days from now)
+      initializeSession();
+
+      // Reinitialize profile context and wait for it to complete
       await initializeProfile();
 
-      // Redirect to home
-      router.push('/');
-      router.refresh();
+      // Wait a moment to ensure profile context state has updated
+      // This prevents race condition where home page redirects back to login
+      await new Promise(resolve => setTimeout(resolve, 300));
+
+      // Redirect to home using replace to avoid adding to history
+      router.replace('/');
     } catch (err: any) {
       console.error('Authentication error:', err);
       

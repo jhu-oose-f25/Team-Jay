@@ -5,6 +5,7 @@ import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { SearchProvider } from "@/contexts/search-context";
 import { ProfileProvider } from "@/contexts/profile-context";
+import { ActivityTracker } from "@/components/activity-tracker";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -26,6 +27,7 @@ export default function RootLayout({
       <body className={`${inter.variable} antialiased`} suppressHydrationWarning={true}>
         <ProfileProvider>
           <SearchProvider>
+            <ActivityTracker />
             <div className="min-h-screen bg-[var(--bg)]">
               <SiteHeader />
               <main className="flex-1">
