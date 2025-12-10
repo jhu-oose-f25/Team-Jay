@@ -48,7 +48,7 @@
 
 #### 2. InterestsPicker Tests
 **Issue:** Tests expecting specific props (`onSubmit`, `onSkip`) that don't exist
-
+ 
 **Fix Applied:**
 - Updated tests to use actual component props (`onSaveSuccess`)
 - Made tests more flexible with `waitFor` and proper async handling
