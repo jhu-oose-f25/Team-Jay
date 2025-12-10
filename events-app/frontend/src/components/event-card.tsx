@@ -394,7 +394,7 @@ export function EventCard({
 
     // Ensure event ID is a string
     const eventIdStr = String(event.id || '');
-    
+
     // Only allow reminders for real events with UUIDs (not mock data)
     if (!isValidUUID(eventIdStr)) {
       console.warn("Cannot set reminder for mock data events. Event ID:", eventIdStr, "Type:", typeof event.id);
@@ -402,9 +402,9 @@ export function EventCard({
     }
 
     // If reminder exists, allow removing it directly
-    if (hasReminder) {
+      if (hasReminder) {
       handleRemoveReminder();
-    } else {
+      } else {
       // Open dialog to set reminder
       setIsReminderDialogOpen(true);
     }
@@ -417,7 +417,7 @@ export function EventCard({
     setIsReminderLoading(true);
     try {
       await addReminder(profileId, eventIdStr, minutes);
-      setHasReminder(true);
+        setHasReminder(true);
       setReminderMinutes(minutes);
     } catch (error) {
       console.error("Failed to set reminder:", error);

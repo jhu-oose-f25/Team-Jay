@@ -1,8 +1,11 @@
 import os
+import logging
 from typing import Any, Mapping, Optional
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import CursorResult, Engine
+
+logger = logging.getLogger(__name__)
 
 # Database URL must be provided via environment variable for security
 # NEVER hardcode credentials in source code!
@@ -15,16 +18,55 @@ if not DATABASE_URL:
         "See env.example for template."
     )
 
+# Validate Supabase connection string format if using pooler
+if "pooler.supabase.com" in DATABASE_URL:
+    if ":6543" in DATABASE_URL:
+        # Transaction mode: username should be postgres.[project-ref]
+        if not ("postgres." in DATABASE_URL.split("@")[0] if "@" in DATABASE_URL else False):
+            logger.warning(
+                "Supabase Transaction mode connection string detected, but username format may be incorrect. "
+                "Expected format: postgresql://postgres.[project-ref]:[password]@... "
+                "Please copy the connection string directly from Supabase Dashboard → Settings → Database → Transaction mode."
+            )
+    elif ":5432" in DATABASE_URL:
+        logger.warning(
+            "Using Supabase Session mode (port 5432). This has very limited connection limits. "
+            "Consider switching to Transaction mode (port 6543) for better performance. "
+            "See SUPABASE_CONNECTION_FIX.md for instructions."
+        )
+
 # Shared SQLAlchemy engine reused across the backend.
 # Optimized for Supabase connection limits
+# IMPORTANT: For Supabase Session mode (port 5432), max connections = pool_size
+# For Transaction mode (port 6543), you can use higher limits
+# If using pooler.supabase.com, consider switching to Transaction mode (port 6543)
+
+# Detect if using Supabase pooler and adjust settings
+is_supabase_pooler = "pooler.supabase.com" in (DATABASE_URL or "")
+is_session_mode = ":5432" in (DATABASE_URL or "")
+
+if is_supabase_pooler and is_session_mode:
+    # Session mode: very limited connections (pool_size = max connections)
+    pool_size = 2
+    max_overflow = 2
+    logger.warning(
+        "Using Supabase Session mode pooler. Consider switching to Transaction mode (port 6543) "
+        "for better connection limits. Current limits: pool_size=2, max_overflow=2"
+    )
+else:
+    # Transaction mode or direct connection: can use more connections
+    pool_size = 3
+    max_overflow = 5
+
 engine: Engine = create_engine(
     DATABASE_URL, 
     connect_args={"sslmode": "require"},
-    pool_size=5,         # Increased pool size for better concurrency
-    max_overflow=10,     # Allow more overflow connections
+    pool_size=pool_size,
+    max_overflow=max_overflow,
     pool_pre_ping=True,  # Validate connections before use
     pool_recycle=300,    # Recycle connections every 5 minutes
-    pool_timeout=30,     # Increased timeout to 30 seconds
+    pool_timeout=30,     # Timeout to get connection from pool
+    echo_pool=False,      # Set to True for debugging connection pool issues
 )
 
 
