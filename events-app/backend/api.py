@@ -4750,27 +4750,39 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
             error_detail = f"{e.__class__.__name__}: {error_detail}"
         
         # Provide more helpful error messages based on error type
+        # Check database errors FIRST (before generic connection errors) since they contain "connection" in the message
         error_str_lower = str(e).lower()
-        if "verify_firebase_token" in str(e) or "token verification" in error_str_lower:
-            error_message = f"Firebase token verification failed: {error_detail}. Please check FIREBASE_PROJECT_ID and FIREBASE_API_KEY environment variables are set in your deployment."
-        elif "network" in error_str_lower or "connection" in error_str_lower or "timeout" in error_str_lower:
-            error_message = f"Network error connecting to Firebase: {error_detail}. Please check your deployment's network configuration and firewall settings allow outbound HTTPS connections."
-        elif "tenant or user not found" in error_str_lower:
+        error_type = type(e).__name__.lower()
+        
+        # Database-specific errors (check first to avoid misclassification)
+        if "tenant or user not found" in error_str_lower or ("operationalerror" in error_type and "tenant" in error_str_lower):
             error_message = (
                 f"Database connection failed: {error_detail}. "
                 "For Supabase Transaction mode (port 6543), the username must be in format 'postgres.[project-ref]'. "
                 "Please copy the connection string directly from Supabase Dashboard → Settings → Database → Transaction mode. "
                 "See SUPABASE_CONNECTION_FIX.md for detailed instructions."
             )
-        elif "database" in error_str_lower or "sql" in error_str_lower or "operationalerror" in error_str_lower:
+        elif "operationalerror" in error_type or "database" in error_str_lower or "sql" in error_str_lower or "psycopg2" in error_str_lower:
             if "maxclients" in error_str_lower:
                 error_message = (
                     f"Database connection pool exhausted: {error_detail}. "
                     "Consider switching to Supabase Transaction mode (port 6543) for better connection limits. "
                     "See SUPABASE_CONNECTION_FIX.md for instructions."
                 )
+            elif "connection" in error_str_lower and ("pooler.supabase.com" in str(e) or "supabase" in error_str_lower):
+                error_message = (
+                    f"Database connection failed: {error_detail}. "
+                    "Please verify your DATABASE_URL is correctly set. For Supabase, ensure you're using the Transaction mode connection string from the dashboard. "
+                    "See SUPABASE_CONNECTION_FIX.md for instructions."
+                )
             else:
                 error_message = f"Database error during authentication: {error_detail}. Please check your DATABASE_URL configuration."
+        # Firebase-specific errors
+        elif "verify_firebase_token" in str(e) or "token verification" in error_str_lower:
+            error_message = f"Firebase token verification failed: {error_detail}. Please check FIREBASE_PROJECT_ID and FIREBASE_API_KEY environment variables are set in your deployment."
+        # Network errors (only if not a database error)
+        elif "network" in error_str_lower or ("connection" in error_str_lower and "timeout" in error_str_lower):
+            error_message = f"Network error connecting to Firebase: {error_detail}. Please check your deployment's network configuration and firewall settings allow outbound HTTPS connections."
         else:
             error_message = f"Failed to authenticate with Firebase: {error_detail}"
         
