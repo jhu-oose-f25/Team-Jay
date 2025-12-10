@@ -2031,29 +2031,73 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
             
         _validate_profile_id_header(x_profile_id)
 
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    """
-                    set search_path=app,public;
-                    SELECT id, slug, name, description, icon, color
-                    FROM interests
-                    ORDER BY name
-                    """
-                )
-            ).mappings().all()
-
-        return [
-            InterestOut(
-                id=r["id"],
-                slug=r["slug"] or "",
-                name=r["name"],
-                description=r["description"],
-                icon=r["icon"],
-                color=r["color"],
+        # Check if engine is available
+        if engine is None:
+            logger.error("Database engine is not initialized")
+            raise HTTPException(
+                status_code=500, 
+                detail="Database connection not available. Please check DATABASE_URL environment variable."
             )
-            for r in rows
-        ]
+
+        try:
+            with engine.connect() as conn:
+                rows = conn.execute(
+                    text(
+                        """
+                        set search_path=app,public;
+                        SELECT id, slug, name, description, icon, color
+                        FROM interests
+                        ORDER BY name
+                        """
+                    )
+                ).mappings().all()
+
+            if not rows:
+                logger.warning("No interests found in database - table may be empty or not exist")
+                # Return empty list instead of error - allows app to continue
+                return []
+
+            return [
+                InterestOut(
+                    id=r["id"],
+                    slug=r["slug"] or "",
+                    name=r["name"],
+                    description=r["description"],
+                    icon=r["icon"],
+                    color=r["color"],
+                )
+                for r in rows
+            ]
+        except Exception as db_error:
+            # Database-specific errors
+            error_msg = str(db_error).lower()
+            if "relation" in error_msg and "does not exist" in error_msg:
+                logger.error(f"Database table 'interests' does not exist: {db_error}")
+                raise HTTPException(
+                    status_code=500,
+                    detail="Database schema not initialized. Please run migrations to create the 'interests' table."
+                )
+            elif "tenant or user not found" in error_msg:
+                logger.error(f"Supabase authentication error: {db_error}")
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "Database connection failed: Invalid username or project reference. "
+                        "For Supabase Transaction mode (port 6543), the username must be in format 'postgres.[project-ref]'. "
+                        "Please copy the connection string directly from Supabase Dashboard → Settings → Database → Transaction mode. "
+                        "See SUPABASE_CONNECTION_FIX.md for detailed instructions."
+                    )
+                )
+            elif "could not connect" in error_msg or "connection" in error_msg or "maxclients" in error_msg:
+                logger.error(f"Database connection error: {db_error}")
+                detail_msg = f"Database connection failed: {str(db_error)}. Please check DATABASE_URL configuration."
+                if "maxclients" in error_msg:
+                    detail_msg += " Consider switching to Supabase Transaction mode (port 6543). See SUPABASE_CONNECTION_FIX.md."
+                raise HTTPException(status_code=500, detail=detail_msg)
+            else:
+                raise
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to fetch interests: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to fetch interests: {str(e)}")
@@ -4253,6 +4297,13 @@ async def verify_firebase_token(token: str) -> Dict[str, Any]:
         firebase_project_id = os.getenv("FIREBASE_PROJECT_ID", "fall25oose-team-jay")
         firebase_api_key = os.getenv("FIREBASE_API_KEY", "AIzaSyDfj1kCwX4YMEaROEV3XssAAdAYbPz90eg")
         
+        # Log configuration status (without exposing sensitive data)
+        if not firebase_api_key or firebase_api_key == "AIzaSyDfj1kCwX4YMEaROEV3XssAAdAYbPz90eg":
+            logger.warning("Using default Firebase API key - ensure FIREBASE_API_KEY is set in production")
+        if not firebase_project_id:
+            logger.error("FIREBASE_PROJECT_ID is not set")
+            raise HTTPException(status_code=500, detail="Firebase configuration error: FIREBASE_PROJECT_ID not set")
+        
         async with httpx.AsyncClient() as client:
             # Try Firebase's token verification endpoint first
             # This works for both email/password and OAuth tokens
@@ -4327,12 +4378,32 @@ async def verify_firebase_token(token: str) -> Dict[str, Any]:
                 }
     except HTTPException:
         raise
+    except httpx.HTTPStatusError as e:
+        # Log detailed error information for debugging
+        error_detail = f"HTTP {e.response.status_code}"
+        try:
+            error_body = e.response.json()
+            error_detail += f": {error_body.get('error', {}).get('message', str(e))}"
+        except:
+            error_detail += f": {str(e)}"
+        logger.error(f"Firebase token verification HTTP error: {error_detail}")
+        raise HTTPException(status_code=401, detail=f"Failed to verify Firebase token: {error_detail}")
+    except httpx.RequestError as e:
+        # Network/connection errors
+        logger.error(f"Firebase token verification network error: {str(e)}")
+        raise HTTPException(
+            status_code=500, 
+            detail="Network error connecting to Firebase. Please check your deployment's network configuration."
+        )
     except httpx.HTTPError as e:
-        logger.error(f"Firebase token verification failed: {str(e)}")
+        logger.error(f"Firebase token verification failed: {str(e)}", exc_info=True)
         raise HTTPException(status_code=401, detail="Failed to verify Firebase token")
     except Exception as e:
-        logger.error(f"Firebase token verification error: {str(e)}")
-        raise HTTPException(status_code=500, detail="Error verifying Firebase token")
+        logger.error(f"Firebase token verification error: {str(e)}", exc_info=True)
+        raise HTTPException(
+            status_code=500, 
+            detail=f"Error verifying Firebase token: {type(e).__name__}: {str(e)}"
+        )
 
 
 async def verify_google_token(token: str) -> Dict[str, Any]:
@@ -4677,7 +4748,33 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
         error_detail = str(e)
         if hasattr(e, '__class__'):
             error_detail = f"{e.__class__.__name__}: {error_detail}"
-        raise HTTPException(status_code=500, detail=f"Failed to authenticate with Firebase: {error_detail}")
+        
+        # Provide more helpful error messages based on error type
+        error_str_lower = str(e).lower()
+        if "verify_firebase_token" in str(e) or "token verification" in error_str_lower:
+            error_message = f"Firebase token verification failed: {error_detail}. Please check FIREBASE_PROJECT_ID and FIREBASE_API_KEY environment variables are set in your deployment."
+        elif "network" in error_str_lower or "connection" in error_str_lower or "timeout" in error_str_lower:
+            error_message = f"Network error connecting to Firebase: {error_detail}. Please check your deployment's network configuration and firewall settings allow outbound HTTPS connections."
+        elif "tenant or user not found" in error_str_lower:
+            error_message = (
+                f"Database connection failed: {error_detail}. "
+                "For Supabase Transaction mode (port 6543), the username must be in format 'postgres.[project-ref]'. "
+                "Please copy the connection string directly from Supabase Dashboard → Settings → Database → Transaction mode. "
+                "See SUPABASE_CONNECTION_FIX.md for detailed instructions."
+            )
+        elif "database" in error_str_lower or "sql" in error_str_lower or "operationalerror" in error_str_lower:
+            if "maxclients" in error_str_lower:
+                error_message = (
+                    f"Database connection pool exhausted: {error_detail}. "
+                    "Consider switching to Supabase Transaction mode (port 6543) for better connection limits. "
+                    "See SUPABASE_CONNECTION_FIX.md for instructions."
+                )
+            else:
+                error_message = f"Database error during authentication: {error_detail}. Please check your DATABASE_URL configuration."
+        else:
+            error_message = f"Failed to authenticate with Firebase: {error_detail}"
+        
+        raise HTTPException(status_code=500, detail=error_message)
 
 
 @app.post("/auth/clerk", response_model=OAuthAuthResponse, tags=["Authentication"])
