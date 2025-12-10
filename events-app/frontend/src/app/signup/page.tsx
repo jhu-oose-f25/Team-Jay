@@ -11,6 +11,7 @@ import { Loader2, Mail, User, Lock, CheckCircle2, AlertCircle, Eye, EyeOff } fro
 import Link from 'next/link';
 import { useProfile } from '@/contexts/profile-context';
 import { createUserAccount, validateUserPassword } from '@/lib/firebase-auth-email';
+import { initializeSession } from '@/lib/auth-session';
 import { PasswordRequirements } from '@/components/password-requirements';
 
 export default function SignupPage() {
@@ -131,16 +132,19 @@ export default function SignupPage() {
       // Store profile ID in localStorage
       localStorage.setItem('profile_id', profileId);
 
+      // Initialize session tracking (3 days from now)
+      initializeSession();
+
       setSuccess(true);
       
       // Reinitialize profile context to load the new profile
       await initializeProfile();
       
-      // Redirect to home page after a short delay
-      setTimeout(() => {
-        router.push('/');
-        router.refresh();
-      }, 1500);
+      // Wait a brief moment to ensure profile context has updated
+      await new Promise(resolve => setTimeout(resolve, 200));
+      
+      // Redirect to home page using replace to avoid adding to history
+      router.replace('/');
     } catch (err: any) {
       console.error('Account creation error:', err);
       

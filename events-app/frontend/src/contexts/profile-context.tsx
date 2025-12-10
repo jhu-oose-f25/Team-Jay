@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
 import { createProfile, getProfileInterests, updateProfileInterests, getInterests, Interest, UserInterest, InterestPreference, getProfile, ProfileDetails } from '@/lib/api';
 import { startReminderService, requestNotificationPermission } from '@/lib/notifications';
+import { initializeSession, isSessionExpired, updateLastActivity, clearLastActivity } from '@/lib/auth-session';
+import { signOutUser } from '@/lib/firebase-auth-email';
 
 interface ProfileContextType {
   profileId: string | null;
@@ -58,6 +60,15 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const clearProfile = useCallback(() => {
+    setProfileId(null);
+    setProfile(null);
+    setUserInterests([]);
+    setError(null);
+    localStorage.removeItem('profile_id');
+    clearLastActivity(); // Clear session tracking on logout
+  }, []);
+
   const initializeProfile = useCallback(async () => {
     if (!isClient) return; // Only run on client side
     
@@ -69,6 +80,25 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       const storedProfileId = localStorage.getItem('profile_id');
       
       if (storedProfileId) {
+        // Check if session has expired (3 days of inactivity)
+        if (isSessionExpired()) {
+          console.log('Session expired due to inactivity. Logging out...');
+          // Auto-logout: clear profile and session
+          clearProfile();
+          clearLastActivity();
+          // Sign out from Firebase if enabled
+          try {
+            await signOutUser();
+          } catch (err) {
+            // Firebase might not be enabled, ignore error
+            console.warn('Could not sign out from Firebase:', err);
+          }
+          return; // Stop initialization, user needs to log in again
+        }
+        
+        // Session is valid, update last activity
+        updateLastActivity();
+        
         setProfileId(storedProfileId);
         let validProfileId: string | null = storedProfileId;
         // Load profile details, interests and user preferences
@@ -108,7 +138,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [isClient, loadInterests, loadUserInterests]);
+  }, [isClient, loadInterests, loadUserInterests, clearProfile]);
 
   // Set client flag when component mounts
   useEffect(() => {
@@ -135,6 +165,35 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     // Cleanup on unmount or profile change
     return cleanup;
   }, [profileId, isClient]);
+
+  // Periodic session expiry check (every 5 minutes)
+  useEffect(() => {
+    if (!profileId || !isClient) return;
+
+    const checkSessionExpiry = () => {
+      if (isSessionExpired()) {
+        console.log('Session expired. Logging out...');
+        clearProfile();
+        clearLastActivity();
+        // Sign out from Firebase if enabled
+        signOutUser().catch(err => {
+          console.warn('Could not sign out from Firebase:', err);
+        });
+        // Redirect to login page
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login';
+        }
+      }
+    };
+
+    // Check immediately
+    checkSessionExpiry();
+
+    // Check every 5 minutes
+    const interval = setInterval(checkSessionExpiry, 5 * 60 * 1000);
+
+    return () => clearInterval(interval);
+  }, [profileId, isClient, clearProfile]);
 
   const updateInterests = async (preferences: InterestPreference[]) => {
     if (!profileId) {
@@ -171,14 +230,6 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       await loadUserInterests(profileId);
     }
   };
-
-  const clearProfile = useCallback(() => {
-    setProfileId(null);
-    setProfile(null);
-    setUserInterests([]);
-    setError(null);
-    localStorage.removeItem('profile_id');
-  }, []);
 
   return (
     <ProfileContext.Provider

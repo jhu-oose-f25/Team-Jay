@@ -34,7 +34,7 @@ export default function FutureEventsPage() {
         
         // Convert to EventItem format
         const futureEvents: EventItem[] = futureEventsData.map((event: any) => ({
-          id: event.id,
+          id: String(event.id || event.event_id || ''), // Ensure ID is a string
           title: event.title,
           description: '',
           startAt: event.start_at,

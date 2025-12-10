@@ -39,6 +39,7 @@ import {
   BellOff,
   Users,
 } from "lucide-react";
+import { ReminderDialog } from "./reminder-dialog";
 import { EventItem } from "@/types/event";
 import { FeedbackWidget } from "./feedback-widget";
 import { useProfile } from "@/contexts/profile-context";
@@ -238,6 +239,8 @@ export function EventCard({
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [hasReminder, setHasReminder] = useState(false);
   const [isReminderLoading, setIsReminderLoading] = useState(false);
+  const [reminderMinutes, setReminderMinutes] = useState<number | null>(null);
+  const [isReminderDialogOpen, setIsReminderDialogOpen] = useState(false);
   const [showMapDialog, setShowMapDialog] = useState(false);
   const { profileId } = useProfile();
   const friendActivities = event.friendActivities || [];
@@ -311,6 +314,7 @@ export function EventCard({
         try {
           const reminder = await checkReminderStatus(profileId, event.id);
           setHasReminder(reminder !== null);
+          setReminderMinutes(reminder?.reminder_minutes || null);
         } catch (error) {
           console.error('Failed to load reminder status:', error);
         }
@@ -382,31 +386,75 @@ export function EventCard({
     }
   };
 
-  const handleReminderToggle = async () => {
+  const handleReminderClick = () => {
     if (!profileId) {
+      console.warn("Cannot set reminder: no profile ID");
       return;
     }
 
+    // Ensure event ID is a string
+    const eventIdStr = String(event.id || '');
+    
     // Only allow reminders for real events with UUIDs (not mock data)
-    if (!isValidUUID(event.id)) {
-      console.warn("Cannot set reminder for mock data events");
+    if (!isValidUUID(eventIdStr)) {
+      console.warn("Cannot set reminder for mock data events. Event ID:", eventIdStr, "Type:", typeof event.id);
       return;
     }
 
+    // If reminder exists, allow removing it directly
+    if (hasReminder) {
+      handleRemoveReminder();
+    } else {
+      // Open dialog to set reminder
+      setIsReminderDialogOpen(true);
+    }
+  };
+
+  const handleSetReminder = async (minutes: number) => {
+    if (!profileId) return;
+
+    const eventIdStr = String(event.id || '');
     setIsReminderLoading(true);
     try {
-      if (hasReminder) {
-        await removeReminder(profileId, event.id);
-        setHasReminder(false);
-      } else {
-        // Default to 1 hour before event
-        await addReminder(profileId, event.id, 60);
-        setHasReminder(true);
-      }
+      await addReminder(profileId, eventIdStr, minutes);
+      setHasReminder(true);
+      setReminderMinutes(minutes);
     } catch (error) {
-      console.error("Failed to toggle reminder:", error);
+      console.error("Failed to set reminder:", error);
+      alert("Failed to set reminder. Please try again.");
+      throw error;
     } finally {
       setIsReminderLoading(false);
+    }
+  };
+
+  const handleRemoveReminder = async () => {
+    if (!profileId) return;
+
+    const eventIdStr = String(event.id || '');
+    setIsReminderLoading(true);
+    try {
+      await removeReminder(profileId, eventIdStr);
+      setHasReminder(false);
+      setReminderMinutes(null);
+    } catch (error) {
+      console.error("Failed to remove reminder:", error);
+      alert("Failed to remove reminder. Please try again.");
+    } finally {
+      setIsReminderLoading(false);
+    }
+  };
+
+  const formatReminderTime = (minutes: number | null): string => {
+    if (!minutes) return '';
+    if (minutes < 60) {
+      return `${minutes} minute${minutes !== 1 ? 's' : ''}`;
+    } else if (minutes < 1440) {
+      const hours = minutes / 60;
+      return `${hours} hour${hours !== 1 ? 's' : ''}`;
+    } else {
+      const days = minutes / 1440;
+      return `${days} day${days !== 1 ? 's' : ''}`;
     }
   };
 
@@ -951,7 +999,7 @@ export function EventCard({
                         ? "text-[var(--brand)]"
                         : "text-muted-foreground hover:text-[var(--brand)]"
                     }`}
-                    onClick={handleReminderToggle}
+                    onClick={handleReminderClick}
                     disabled={isReminderLoading || !profileId}
                     aria-pressed={hasReminder}
                     aria-label={
@@ -971,14 +1019,25 @@ export function EventCard({
                   {!profileId
                     ? "Log in to set reminders"
                     : hasReminder
-                    ? "Remove reminder (1 hour before event)"
-                    : "Set reminder (1 hour before event)"}
+                    ? `Remove reminder (${formatReminderTime(reminderMinutes)} before event)`
+                    : "Set reminder - Choose your preferred time"}
                 </TooltipContent>
               </Tooltip>
             </div>
           </div>
         </CardContent>
       </article>
+
+      {/* Reminder Dialog */}
+      <ReminderDialog
+        open={isReminderDialogOpen}
+        onOpenChange={setIsReminderDialogOpen}
+        onConfirm={handleSetReminder}
+        currentReminderMinutes={reminderMinutes}
+        eventTitle={event.title}
+        eventStartTime={event.startAt}
+        isLoading={isReminderLoading}
+      />
     </TooltipProvider>
   );
 }
