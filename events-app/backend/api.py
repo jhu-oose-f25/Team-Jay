@@ -2045,82 +2045,51 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
     """
     [B2] Get the catalog of all available interests.
     """
+    _validate_profile_id_header(x_profile_id)
+
+    if engine is None:
+        logger.error("Database engine is not initialized")
+        raise HTTPException(
+            status_code=500,
+            detail="Database connection not available. Please check DATABASE_URL environment variable.",
+        )
+
     try:
-        # Use real database data (database is working again)
-        logger.info("Fetching real interests from database")
-            
-        _validate_profile_id_header(x_profile_id)
-
-        # Check if engine is available
-        if engine is None:
-            logger.error("Database engine is not initialized")
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    set search_path=app,public;
+                    SELECT id, slug, name, description, icon, color
+                    FROM interests
+                    ORDER BY name
+                    """
+                )
+            ).mappings().all()
+    except Exception as db_error:
+        error_msg = str(db_error).lower()
+        if "relation" in error_msg and "does not exist" in error_msg:
             raise HTTPException(
-                status_code=500, 
-                detail="Database connection not available. Please check DATABASE_URL environment variable."
+                status_code=500,
+                detail="Database schema not initialized. Please run migrations to create the 'interests' table.",
             )
+        raise HTTPException(status_code=500, detail=f"Database error fetching interests: {db_error}")
 
-        try:
-            with engine.connect() as conn:
-                rows = conn.execute(
-                    text(
-                        """
-                        set search_path=app,public;
-                        SELECT id, slug, name, description, icon, color
-                        FROM interests
-                        ORDER BY name
-                        """
-                    )
-                ).mappings().all()
+    if not rows:
+        logger.warning("No interests found in database - table may be empty or not exist")
+        return []
 
-            if not rows:
-                logger.warning("No interests found in database - table may be empty or not exist")
-                # Return empty list instead of error - allows app to continue
-                return []
-
-            return [
-                InterestOut(
-                    id=r["id"],
-                    slug=r["slug"] or "",
-                    name=r["name"],
-                    description=r["description"],
-                    icon=r["icon"],
-                    color=r["color"],
-                )
-                for r in rows
-            ]
-        except Exception as db_error:
-            # Database-specific errors
-            error_msg = str(db_error).lower()
-            if "relation" in error_msg and "does not exist" in error_msg:
-                logger.error(f"Database table 'interests' does not exist: {db_error}")
-                raise HTTPException(
-                    status_code=500,
-                    detail="Database schema not initialized. Please run migrations to create the 'interests' table."
-                )
-            elif "tenant or user not found" in error_msg:
-                logger.error(f"Supabase authentication error: {db_error}")
-                raise HTTPException(
-                    status_code=500,
-                    detail=(
-                        "Database connection failed: Invalid username or project reference. "
-                        "For Supabase Transaction mode (port 6543), the username must be in format 'postgres.[project-ref]'. "
-                        "Please copy the connection string directly from Supabase Dashboard → Settings → Database → Transaction mode. "
-                        "See SUPABASE_CONNECTION_FIX.md for detailed instructions."
-                    )
-                )
-            elif "could not connect" in error_msg or "connection" in error_msg or "maxclients" in error_msg:
-                logger.error(f"Database connection error: {db_error}")
-                detail_msg = f"Database connection failed: {str(db_error)}. Please check DATABASE_URL configuration."
-                if "maxclients" in error_msg:
-                    detail_msg += " Consider switching to Supabase Transaction mode (port 6543). See SUPABASE_CONNECTION_FIX.md."
-                raise HTTPException(status_code=500, detail=detail_msg)
-            else:
-                raise
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to fetch interests: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to fetch interests: {str(e)}")
+    return [
+        InterestOut(
+            id=r["id"],
+            slug=r["slug"] or "",
+            name=r["name"],
+            description=r["description"],
+            icon=r["icon"],
+            color=r["color"],
+        )
+        for r in rows
+    ]
 
 
 
@@ -2148,39 +2117,38 @@ def update_profile_interests(
     if not profile_rows:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
 
-    # Resolve incoming interests to IDs
     resolved: list[tuple[UUID, float]] = []
-    for item in preferences.items:
-        resolved_id = None
-        identifier = None
+    with engine.begin() as conn:
+        for item in preferences.items:
+            resolved_id = None
+            identifier = None
 
-        # Prefer explicit ID when provided
-        if item.id:
-            identifier = str(item.id)
-            rows = run_sql(
-                text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
-                {"id": item.id},
-            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
-            if rows:
-                resolved_id = rows[0][0]
+            if item.id:
+                identifier = str(item.id)
+                rows = conn.execute(
+                    text("set search_path=app,public; SELECT id FROM interests WHERE id = :id"),
+                    {"id": item.id},
+                ).fetchall()
+                if rows:
+                    resolved_id = rows[0][0]
 
-        slug_value = (item.slug or "").strip() if item.slug is not None else None
-        if resolved_id is None and slug_value:
-            identifier = slug_value
-            rows = run_sql(
-                text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
-                {"slug": slug_value},
-            ).fetchall()  # Fetch all results immediately to avoid cursor closure issues
-            if rows:
-                resolved_id = rows[0][0]
+            slug_value = (item.slug or "").strip() if item.slug is not None else None
+            if resolved_id is None and slug_value:
+                identifier = slug_value
+                rows = conn.execute(
+                    text("set search_path=app,public; SELECT id FROM interests WHERE slug = :slug"),
+                    {"slug": slug_value},
+                ).fetchall()
+                if rows:
+                    resolved_id = rows[0][0]
 
-        if resolved_id is None:
-            if identifier is None:
-                raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
-            raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
+            if resolved_id is None:
+                if identifier is None:
+                    raise HTTPException(status_code=422, detail="Must provide either slug or id for interest")
+                raise HTTPException(status_code=422, detail=f"Interest '{identifier}' not found")
 
-        weight = max(0.0, min(1.0, item.weight))
-        resolved.append((resolved_id, weight))
+            weight = max(0.0, min(1.0, item.weight))
+            resolved.append((resolved_id, weight))
 
     # Use a transaction to ensure atomicity when updating multiple interests
     try:
