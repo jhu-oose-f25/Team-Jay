@@ -101,18 +101,19 @@ def load_event_interest_matrix(event_ids: List[str | UUID]) -> Dict[str, Dict[st
     for e in event_ids:
         uuids.append(e if isinstance(e, UUID) else UUID(str(e)))
 
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            select ei.event_id, i.slug, ei.weight
-            from event_interests ei
-            join interests i on i.id = ei.interest_id
-            where ei.event_id = any(:ids)
-            """
-        ),
-        {"ids": uuids},
-    ).mappings().all()
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text(
+                """
+                set search_path=app,public;
+                select ei.event_id, i.slug, ei.weight
+                from event_interests ei
+                join interests i on i.id = ei.interest_id
+                where ei.event_id = any(:ids)
+                """
+            ),
+            {"ids": uuids},
+        ).mappings().all()
 
     out: Dict[str, Dict[str, float]] = {}
     for r in rows:
@@ -126,18 +127,19 @@ def load_profile_vector(profile_id: UUID) -> Dict[str, float]:
     """
     Return user's interest weights as {slug: weight}
     """
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            select i.slug, ui.weight
-            from user_interests ui
-            join interests i on i.id = ui.interest_id
-            where ui.profile_id = :pid
-            """
-        ),
-        {"pid": profile_id},
-    ).mappings().all()
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text(
+                """
+                set search_path=app,public;
+                select i.slug, ui.weight
+                from user_interests ui
+                join interests i on i.id = ui.interest_id
+                where ui.profile_id = :pid
+                """
+            ),
+            {"pid": profile_id},
+        ).mappings().all()
     return {str(r["slug"]): float(r["weight"]) for r in rows}
 
 
@@ -208,31 +210,32 @@ def load_linucb_state(profile_id: UUID):
     Auto-migrates state to the current feature_dim() if needed.
     Returns (A_inv, theta, alpha) or (None, None, None) if missing.
     """
-    row = run_sql(
-        text("set search_path=app,public; select dim, A, B from bandit_state where profile_id=:pid"),
-        {"pid": profile_id},
-    ).mappings().first()
-    if not row:
-        return None, None, None
+    with engine.begin() as conn:
+        row = conn.execute(
+            text("set search_path=app,public; select dim, A, B from bandit_state where profile_id=:pid"),
+            {"pid": profile_id},
+        ).mappings().first()
+        if not row:
+            return None, None, None
 
-    A_json, B_json = row["a"], row["b"]
-    A_list, B_list = _extract_A_B(A_json, B_json)
-    target_dim = feature_dim()
+        A_json, B_json = row["a"], row["b"]
+        A_list, B_list = _extract_A_B(A_json, B_json)
+        target_dim = feature_dim()
 
-    # Auto-migrate non-destructively
-    if len(B_list) != target_dim:
-        A_list, B_list = _pad_state(A_list, B_list, target_dim)
-        run_sql(
-            text(
-                """
-                set search_path=app,public;
-                update bandit_state
-                set dim = :dim, A = :A, B = :B, updated_at = now()
-                where profile_id = :pid
-                """
-            ),
-            {"dim": target_dim, "A": json.dumps(A_list), "B": json.dumps(B_list), "pid": profile_id},
-        )
+        # Auto-migrate non-destructively
+        if len(B_list) != target_dim:
+            A_list, B_list = _pad_state(A_list, B_list, target_dim)
+            conn.execute(
+                text(
+                    """
+                    set search_path=app,public;
+                    update bandit_state
+                    set dim = :dim, A = :A, B = :B, updated_at = now()
+                    where profile_id = :pid
+                    """
+                ),
+                {"dim": target_dim, "A": json.dumps(A_list), "B": json.dumps(B_list), "pid": profile_id},
+            )
 
     A = np.array(A_list, dtype=float)
     b = np.array(B_list, dtype=float).reshape(-1, 1)
@@ -253,20 +256,21 @@ def fetch_feedback_grouptype_map(profile_id: UUID) -> Dict[str, float]:
     Returns {group_type -> avg_delta} for this user.
     Uses same delta = (rating - 3)/2 convention.
     """
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            select e.group_type, avg( (f.rating - 3)::float / 2.0 ) as delta
-            from feedback f
-            join events e on e.id = f.event_id
-            where f.profile_id = :pid
-              and e.group_type is not null
-            group by e.group_type
-            """
-        ),
-        {"pid": profile_id},
-    ).mappings().all()
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text(
+                """
+                set search_path=app,public;
+                select e.group_type, avg( (f.rating - 3)::float / 2.0 ) as delta
+                from feedback f
+                join events e on e.id = f.event_id
+                where f.profile_id = :pid
+                  and e.group_type is not null
+                group by e.group_type
+                """
+            ),
+            {"pid": profile_id},
+        ).mappings().all()
     return {r["group_type"]: float(r["delta"]) for r in rows if r["group_type"] is not None}
 
 
@@ -482,20 +486,21 @@ def fetch_feedback_interest_map(profile_id: UUID) -> Dict[str, float]:
       Δ = (rating-3)/2 in [-1,1], averaged per interest slug.
     Returns {slug -> avg_delta}. Empty dict if no feedback yet.
     """
-    rows = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            select i.slug, avg( (f.rating - 3)::float / 2.0 ) as delta
-            from feedback f
-            join event_interests ei on ei.event_id = f.event_id
-            join interests i on i.id = ei.interest_id
-            where f.profile_id = :pid
-            group by i.slug
-            """
-        ),
-        {"pid": profile_id},
-    ).mappings().all()
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text(
+                """
+                set search_path=app,public;
+                select i.slug, avg( (f.rating - 3)::float / 2.0 ) as delta
+                from feedback f
+                join event_interests ei on ei.event_id = f.event_id
+                join interests i on i.id = ei.interest_id
+                where f.profile_id = :pid
+                group by i.slug
+                """
+            ),
+            {"pid": profile_id},
+        ).mappings().all()
     return {r["slug"]: float(r["delta"]) for r in rows if r["slug"] is not None}
 
 
@@ -796,56 +801,57 @@ def update_user_interests_from_feedback(
     """
     delta = (rating - 3) / 2.0
 
-    event_interests = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            SELECT ei.interest_id, ei.weight
-            FROM event_interests ei
-            JOIN events e ON e.id = ei.event_id
-            WHERE e.id::text = :event_id
-            """
-        ),
-        {"event_id": event_id},
-    ).mappings().all()
-
-    if not event_interests:
-        return
-
-    for ei in event_interests:
-        interest_id = ei["interest_id"]
-        event_weight = float(ei["weight"])
-
-        current_weight = run_sql(
+    with engine.begin() as conn:
+        event_interests = conn.execute(
             text(
                 """
                 set search_path=app,public;
-                SELECT weight
-                FROM user_interests
-                WHERE profile_id = :pid AND interest_id = :iid
+                SELECT ei.interest_id, ei.weight
+                FROM event_interests ei
+                JOIN events e ON e.id = ei.event_id
+                WHERE e.id::text = :event_id
                 """
             ),
-            {"pid": profile_id, "iid": interest_id},
-        ).scalar_one_or_none()
+            {"event_id": event_id},
+        ).mappings().all()
 
-        old = float(current_weight) if current_weight is not None else 0.0
-        new_weight = max(0.0, min(1.0, old + learning_rate * delta * event_weight))
+        if not event_interests:
+            return
 
-        if new_weight > old or old == 0.0:
-            run_sql(
+        for ei in event_interests:
+            interest_id = ei["interest_id"]
+            event_weight = float(ei["weight"])
+
+            current_weight = conn.execute(
                 text(
                     """
                     set search_path=app,public;
-                    INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at, updated_at)
-                    VALUES (gen_random_uuid(), :pid, :iid, :weight, now(), now())
-                    ON CONFLICT (profile_id, interest_id)
-                    DO UPDATE SET
-                        weight = EXCLUDED.weight,
-                        updated_at = now()
+                    SELECT weight
+                    FROM user_interests
+                    WHERE profile_id = :pid AND interest_id = :iid
                     """
                 ),
-                {"pid": profile_id, "iid": interest_id, "weight": new_weight},
-            )
+                {"pid": profile_id, "iid": interest_id},
+            ).scalar_one_or_none()
+
+            old = float(current_weight) if current_weight is not None else 0.0
+            new_weight = max(0.0, min(1.0, old + learning_rate * delta * event_weight))
+
+            if new_weight > old or old == 0.0:
+                conn.execute(
+                    text(
+                        """
+                        set search_path=app,public;
+                        INSERT INTO user_interests (id, profile_id, interest_id, weight, created_at, updated_at)
+                        VALUES (gen_random_uuid(), :pid, :iid, :weight, now(), now())
+                        ON CONFLICT (profile_id, interest_id)
+                        DO UPDATE SET
+                            weight = EXCLUDED.weight,
+                            updated_at = now()
+                        """
+                    ),
+                    {"pid": profile_id, "iid": interest_id, "weight": new_weight},
+                )
 
 
 def update_bandit_state_from_feedback(
@@ -904,37 +910,39 @@ def update_bandit_state_from_feedback(
 
 
 def _load_bandit_state(profile_id: UUID) -> tuple[np.ndarray, np.ndarray, int] | None:
-    row = run_sql(
-        text("set search_path=app,public; SELECT dim, A, B FROM bandit_state WHERE profile_id = :pid"),
-        {"pid": profile_id},
-    ).mappings().first()
-    if not row:
-        return
+    with engine.begin() as conn:
+        row = conn.execute(
+            text("set search_path=app,public; SELECT dim, A, B FROM bandit_state WHERE profile_id = :pid"),
+            {"pid": profile_id},
+        ).mappings().first()
+        if not row:
+            return
 
-    A_list, B_list = _extract_A_B(row["a"], row["b"])
+        A_list, B_list = _extract_A_B(row["a"], row["b"])
 
-    tgt = feature_dim()
-    if len(B_list) != tgt:
-        A_list, B_list = _pad_state(A_list, B_list, tgt)
+        tgt = feature_dim()
+        if len(B_list) != tgt:
+            A_list, B_list = _pad_state(A_list, B_list, tgt)
 
-    A = np.array(A_list, dtype=float)
-    B = np.array(B_list, dtype=float)
-    return A, B, tgt
+        A = np.array(A_list, dtype=float)
+        B = np.array(B_list, dtype=float)
+        return A, B, tgt
 
 
 def _fetch_event_context(event_id: str):
-    ev = run_sql(
-        text(
-            """
-            set search_path=app,public;
-            select e.start_at, e.city, e.venue_name, e.group_type
-            from events e
-            where e.id::text = :eid
-            """
-        ),
-        {"eid": event_id},
-    ).mappings().first()
-    return ev
+    with engine.begin() as conn:
+        ev = conn.execute(
+            text(
+                """
+                set search_path=app,public;
+                select e.start_at, e.city, e.venue_name, e.group_type
+                from events e
+                where e.id::text = :eid
+                """
+            ),
+            {"eid": event_id},
+        ).mappings().first()
+        return ev
 
 
 def _linucb_update(A: np.ndarray, B: np.ndarray, f: np.ndarray, reward: float) -> tuple[np.ndarray, np.ndarray]:
