@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 # Use try/except to support both import styles (for compatibility)
 try:
-    from backend.db import run_sql, engine, sync_event_geom
+    from backend.db import run_sql, run_sql_first, run_sql_all, engine, sync_event_geom
     from backend.bandit import (
         INTEREST_ORDER, load_profile_vector, load_event_interest_matrix,
         ensure_bandit_state, load_linucb_state,
@@ -47,7 +47,7 @@ try:
     from backend.dedupe import get_event_aliases, get_canonical_event
     from backend.integrity_checks import run_all_checks
 except ModuleNotFoundError:
-    from db import run_sql, engine, sync_event_geom
+    from db import run_sql, run_sql_first, run_sql_all, engine, sync_event_geom
     from bandit import (
         INTEREST_ORDER, build_features_v2,          
         classic_score, linucb_score,
