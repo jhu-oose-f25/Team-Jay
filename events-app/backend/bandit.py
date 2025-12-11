@@ -146,12 +146,13 @@ def ensure_bandit_state(profile_id: UUID, dim: Optional[int] = None) -> None:
     Make sure a bandit_state row exists for this profile.
     Initializes with A = I, B = 0. Uses current feature_dim() by default.
     """
-    exists = run_sql(
-        text("set search_path=app,public; select 1 from bandit_state where profile_id=:pid"),
-        {"pid": profile_id},
-    ).fetchone()
-    if exists:
-        return
+    with engine.begin() as conn:
+        exists = conn.execute(
+            text("set search_path=app,public; select 1 from bandit_state where profile_id=:pid"),
+            {"pid": profile_id},
+        ).fetchone()
+        if exists:
+            return
 
     d = dim or feature_dim()
     I = [[1.0 if i == j else 0.0 for j in range(d)] for i in range(d)]
