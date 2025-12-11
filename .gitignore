@@ -2,6 +2,8 @@
 __pycache__/
 *.pyc
 node_modules/
+bmore-events/
+.DS_Store
 
 # Environment variables (contains secrets - never commit!)
 .env
