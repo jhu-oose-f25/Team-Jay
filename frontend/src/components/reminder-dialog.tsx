@@ -94,18 +94,20 @@ export function ReminderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Bell className="h-5 w-5 text-[var(--brand)]" />
-            Set Event Reminder
-          </DialogTitle>
-          <DialogDescription>
-            Choose when you'd like to be reminded about this event
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent className="sm:max-w-[500px] max-h-[90vh] sm:max-h-[85vh] p-0 flex flex-col overflow-hidden">
+        <div className="px-6 pt-6">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-5 w-5 text-[var(--brand)]" />
+              Set Event Reminder
+            </DialogTitle>
+            <DialogDescription>
+              Choose when you'd like to be reminded about this event
+            </DialogDescription>
+          </DialogHeader>
+        </div>
 
-        <div className="space-y-4 py-4">
+        <div className="space-y-4 px-6 py-4 overflow-y-auto flex-1">
           {/* Event Info */}
           <div className="rounded-lg border bg-muted/50 p-3">
             <p className="text-sm font-medium text-muted-foreground">Event</p>
@@ -190,17 +192,23 @@ export function ReminderDialog({
           </div>
         </div>
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-            disabled={isLoading}
-          >
-            Cancel
-          </Button>
-          <Button onClick={handleConfirm} disabled={isLoading}>
-            {isLoading ? 'Setting...' : currentReminderMinutes ? 'Update Reminder' : 'Set Reminder'}
-          </Button>
+        <DialogFooter className="mt-auto sticky bottom-0 bg-background/95 backdrop-blur px-6 py-4 border-t">
+          <div className="flex w-full justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={isLoading}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleConfirm} disabled={isLoading}>
+              {isLoading
+                ? 'Setting...'
+                : currentReminderMinutes
+                ? 'Update Reminder'
+                : 'Set Reminder'}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

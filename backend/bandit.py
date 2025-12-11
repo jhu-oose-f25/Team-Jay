@@ -14,9 +14,9 @@ from sqlalchemy import text
 
 # Support running as a module or direct file
 try:
-    from backend.db import run_sql, engine
+    from backend.db import run_sql, run_sql_all, engine
 except ModuleNotFoundError:
-    from db import run_sql, engine
+    from db import run_sql, run_sql_all, engine
 
 
 # ============================================================
@@ -101,7 +101,7 @@ def load_event_interest_matrix(event_ids: List[str | UUID]) -> Dict[str, Dict[st
     for e in event_ids:
         uuids.append(e if isinstance(e, UUID) else UUID(str(e)))
 
-    rows = run_sql(
+    rows = run_sql_all(
         text(
             """
             set search_path=app,public;
@@ -112,7 +112,7 @@ def load_event_interest_matrix(event_ids: List[str | UUID]) -> Dict[str, Dict[st
             """
         ),
         {"ids": uuids},
-    ).mappings().all()
+    )
 
     out: Dict[str, Dict[str, float]] = {}
     for r in rows:
@@ -126,7 +126,7 @@ def load_profile_vector(profile_id: UUID) -> Dict[str, float]:
     """
     Return user's interest weights as {slug: weight}
     """
-    rows = run_sql(
+    rows = run_sql_all(
         text(
             """
             set search_path=app,public;
@@ -137,7 +137,7 @@ def load_profile_vector(profile_id: UUID) -> Dict[str, float]:
             """
         ),
         {"pid": profile_id},
-    ).mappings().all()
+    )
     return {str(r["slug"]): float(r["weight"]) for r in rows}
 
 
@@ -252,7 +252,7 @@ def fetch_feedback_grouptype_map(profile_id: UUID) -> Dict[str, float]:
     Returns {group_type -> avg_delta} for this user.
     Uses same delta = (rating - 3)/2 convention.
     """
-    rows = run_sql(
+    rows = run_sql_all(
         text(
             """
             set search_path=app,public;
@@ -265,7 +265,7 @@ def fetch_feedback_grouptype_map(profile_id: UUID) -> Dict[str, float]:
             """
         ),
         {"pid": profile_id},
-    ).mappings().all()
+    )
     return {r["group_type"]: float(r["delta"]) for r in rows if r["group_type"] is not None}
 
 
@@ -481,7 +481,7 @@ def fetch_feedback_interest_map(profile_id: UUID) -> Dict[str, float]:
       Δ = (rating-3)/2 in [-1,1], averaged per interest slug.
     Returns {slug -> avg_delta}. Empty dict if no feedback yet.
     """
-    rows = run_sql(
+    rows = run_sql_all(
         text(
             """
             set search_path=app,public;
@@ -494,7 +494,7 @@ def fetch_feedback_interest_map(profile_id: UUID) -> Dict[str, float]:
             """
         ),
         {"pid": profile_id},
-    ).mappings().all()
+    )
     return {r["slug"]: float(r["delta"]) for r in rows if r["slug"] is not None}
 
 

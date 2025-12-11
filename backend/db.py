@@ -33,7 +33,7 @@ if "pooler.supabase.com" in DATABASE_URL:
             "Using Supabase Session mode (port 5432). This has very limited connection limits. "
             "Consider switching to Transaction mode (port 6543) for better performance. "
             "See SUPABASE_CONNECTION_FIX.md for instructions."
-        )
+)
 
 # Shared SQLAlchemy engine reused across the backend.
 # Optimized for Supabase connection limits
