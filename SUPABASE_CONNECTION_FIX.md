@@ -108,6 +108,25 @@ If you see `FATAL: Tenant or user not found` after switching to port 6543:
    - The connection string from Supabase dashboard should already be properly encoded
    - If you manually edited it, special characters might break the connection
 
+## Verify Your Connection String
+
+To verify your connection string format is correct, you can use the verification script:
+
+```bash
+# Check your current Heroku config
+heroku config:get DATABASE_URL | python3 events-app/verify_supabase_connection.py
+
+# Or check a connection string directly
+python3 events-app/verify_supabase_connection.py "your-connection-string-here"
+```
+
+The script will check:
+- ✅ Port is 6543 (Transaction mode)
+- ✅ Username is `postgres.[project-ref]` format
+- ✅ Host is a Supabase pooler
+- ✅ Password is present
+- ✅ SSL mode is set
+
 ## Additional Notes
 
 - The connection string format is **different** between Session and Transaction modes
@@ -116,4 +135,34 @@ If you see `FATAL: Tenant or user not found` after switching to port 6543:
 - Always copy the connection string directly from Supabase dashboard - do not construct manually
 - Transaction mode is designed for serverless/server apps and handles connection pooling better
 - Session mode is better for long-lived client connections (like pgAdmin)
+
+## Still Getting "Tenant or user not found"?
+
+If you've followed all steps and still get this error:
+
+1. **Verify your Heroku config**:
+   ```bash
+   heroku config:get DATABASE_URL
+   ```
+   Check that:
+   - Port is **6543** (not 5432)
+   - Username starts with **`postgres.`** (not just `postgres`)
+   - The string matches exactly what's in Supabase Dashboard
+
+2. **Use the verification script**:
+   ```bash
+   heroku config:get DATABASE_URL | python3 events-app/verify_supabase_connection.py
+   ```
+
+3. **Get a fresh connection string**:
+   - Go back to Supabase Dashboard
+   - Settings → Database
+   - Make absolutely sure "Transaction" mode is selected
+   - Copy the connection string again
+   - Update Heroku: `heroku config:set DATABASE_URL="[new string]"`
+
+4. **Check Supabase project status**:
+   - Free tier Supabase projects pause after inactivity
+   - Make sure your project is active in the dashboard
+   - If paused, click "Resume" to reactivate it
 

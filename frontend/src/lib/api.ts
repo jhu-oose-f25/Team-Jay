@@ -183,9 +183,33 @@ export async function fetchEventsFromAPI(
     );
 
     if (!response.ok) {
-      throw new Error(
-        `API request failed: ${response.status} ${response.statusText}`
-      );
+      // Try to get detailed error message from response
+      let errorDetail = "";
+      try {
+        const errorData = await response.json();
+        errorDetail = errorData.detail || errorData.message || "";
+      } catch {
+        // If response is not JSON, try to get text
+        try {
+          const errorText = await response.text();
+          errorDetail = errorText || "";
+        } catch {
+          // Ignore if we can't read the response
+        }
+      }
+      
+      const errorMessage = errorDetail 
+        ? `API request failed (${response.status}): ${errorDetail}`
+        : `API request failed: ${response.status} ${response.statusText}`;
+      
+      console.error("Events API error:", {
+        status: response.status,
+        statusText: response.statusText,
+        detail: errorDetail,
+        url: `${API_BASE_URL}/events?${params.toString()}`,
+      });
+      
+      throw new Error(errorMessage);
     }
 
     const apiResponse: ApiEventsResponse = await response.json();

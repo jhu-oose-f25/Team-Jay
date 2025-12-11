@@ -452,10 +452,30 @@ def _parse_event_filter_context(
     date_end: Optional[str],
 ) -> EventFilterContext:
     now = datetime.now(timezone.utc)
-    category_list = [cat.strip() for cat in categories.split(",") if cat.strip()] if categories else []
-    noise_level_list = [nl.strip().lower() for nl in noise_levels.split(",") if nl.strip()] if noise_levels else []
-    group_type_list = [gt.strip().lower() for gt in group_types.split(",") if gt.strip()] if group_types else []
-    search_term = q.strip() if q and q.strip() else None
+    # Safely parse comma-separated lists
+    try:
+        category_list = [cat.strip() for cat in categories.split(",") if cat.strip()] if categories else []
+    except (AttributeError, ValueError) as e:
+        logger.warning(f"Error parsing categories '{categories}': {e}")
+        category_list = []
+    
+    try:
+        noise_level_list = [nl.strip().lower() for nl in noise_levels.split(",") if nl.strip()] if noise_levels else []
+    except (AttributeError, ValueError) as e:
+        logger.warning(f"Error parsing noise_levels '{noise_levels}': {e}")
+        noise_level_list = []
+    
+    try:
+        group_type_list = [gt.strip().lower() for gt in group_types.split(",") if gt.strip()] if group_types else []
+    except (AttributeError, ValueError) as e:
+        logger.warning(f"Error parsing group_types '{group_types}': {e}")
+        group_type_list = []
+    
+    try:
+        search_term = q.strip() if q and q.strip() else None
+    except (AttributeError, ValueError) as e:
+        logger.warning(f"Error parsing search query '{q}': {e}")
+        search_term = None
 
     def _parse_date(value: Optional[str], label: str) -> Optional[datetime]:
         if not value:
