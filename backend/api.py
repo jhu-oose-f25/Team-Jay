@@ -351,8 +351,15 @@ def _fetch_friend_event_activity(
             bindparam("event_ids", value=unique_event_ids, expanding=True),
         )
 
-        attendance_rows = connection.execute(attendance_sql).mappings().all()
-        bookmark_rows = connection.execute(bookmark_sql).mappings().all()
+        # Fetch and convert to dicts immediately while connection is open
+        attendance_result = connection.execute(attendance_sql)
+        attendance_all = attendance_result.fetchall()
+        attendance_rows = [dict(row._mapping) for row in attendance_all]
+        
+        bookmark_result = connection.execute(bookmark_sql)
+        bookmark_all = bookmark_result.fetchall()
+        bookmark_rows = [dict(row._mapping) for row in bookmark_all]
+        
         return _process_friend_activity(attendance_rows, bookmark_rows)
 
     if conn is not None:
@@ -1071,10 +1078,13 @@ def list_events(
             LIMIT :limit OFFSET :offset
             """
             
-            rows = conn.execute(
+            # Fetch all rows and convert to dicts immediately while connection is open
+            result = conn.execute(
                 text(sql),
                 params,
-            ).mappings().all()
+            )
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
 
             friend_activity_map: Dict[str, Dict[str, Any]] = {}
             if profile_id:
@@ -1171,10 +1181,13 @@ def list_events(
         LIMIT :limit
         """
         
-        rows = conn.execute(
+        # Fetch all rows and convert to dicts immediately while connection is open
+        result = conn.execute(
             text(base_sql),
             base_score_params,
-        ).mappings().all()
+        )
+        all_rows = result.fetchall()
+        rows = [dict(row._mapping) for row in all_rows]
 
         if not rows:
             return EventsResponse(items=[], total=0, page=page, page_size=page_size, total_pages=0)
@@ -1641,17 +1654,21 @@ def search_nearby_events(
             LIMIT :limit OFFSET :offset
         """)
         
-        rows = run_sql(
-            sql, 
-            {
-                "lat": lat, 
-                "lon": lon, 
-                "radius": radius, 
-                "limit": limit, 
-                "offset": offset,
-                "now": datetime.now(timezone.utc)
-            }
-        ).mappings().all()
+        # Use direct connection context to fetch data before connection closes
+        with engine.connect() as conn:
+            result = conn.execute(
+                sql, 
+                {
+                    "lat": lat, 
+                    "lon": lon, 
+                    "radius": radius, 
+                    "limit": limit, 
+                    "offset": offset,
+                    "now": datetime.now(timezone.utc)
+                }
+            )
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
         
         # Build response
         items = [
@@ -1820,7 +1837,7 @@ def get_profile(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    profile = run_sql(
+    profile_result = run_sql(
         text("""
             set search_path=app,public;
             SELECT id, username, email, first_name, last_name, avatar_url
@@ -1828,7 +1845,9 @@ def get_profile(
             WHERE id = :pid
         """),
         {"pid": effective_profile_id},
-    ).mappings().first()
+    )
+    profile_row = profile_result.fetchone()
+    profile = dict(profile_row._mapping) if profile_row else None
     
     if not profile:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
@@ -1906,7 +1925,12 @@ def update_profile(
                 WHERE id = :pid
             """),
             {"pid": effective_profile_id},
-        ).mappings().first()
+        )
+        updated_row = updated_result.fetchone()
+        updated_profile = dict(updated_row._mapping) if updated_row else None
+        
+        if not updated_profile:
+            raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
         
         return {
             "id": str(updated_profile["id"]),
@@ -1945,10 +1969,12 @@ def create_profile(
     
     # Check if email already exists (for login scenario) - only if email is provided
     if email and email != f"user_{profile_id}@placeholder.com":
-        existing_profile = run_sql(
+        existing_result = run_sql(
             text("set search_path=app,public; SELECT id, username FROM profiles WHERE email = :email LIMIT 1"),
             {"email": email},
-        ).mappings().first()
+        )
+        existing_row = existing_result.fetchone()
+        existing_profile = dict(existing_row._mapping) if existing_row else None
         
         if existing_profile:
             # Profile already exists with this email, return existing profile
@@ -1968,10 +1994,12 @@ def create_profile(
     
     # Ensure username is unique by appending a suffix if needed
     # Check if username already exists
-    existing_username = run_sql(
+    existing_result = run_sql(
         text("set search_path=app,public; SELECT username FROM profiles WHERE username = :username LIMIT 1"),
         {"username": username},
-    ).mappings().first()
+    )
+    existing_row = existing_result.fetchone()
+    existing_username = dict(existing_row._mapping) if existing_row else None
     
     if existing_username:
         # Append a random suffix to make it unique
@@ -2017,10 +2045,12 @@ def create_profile(
             # Check if it's an email constraint
             if 'email' in error_str:
                 # Return existing profile if email already exists
-                existing_profile = run_sql(
+                existing_result = run_sql(
                     text("set search_path=app,public; SELECT id FROM profiles WHERE email = :email LIMIT 1"),
                     {"email": email},
-                ).mappings().first()
+                )
+                existing_row = existing_result.fetchone()
+                existing_profile = dict(existing_row._mapping) if existing_row else None
                 if existing_profile:
                     return ProfileResponse(id=str(existing_profile["id"]))
                 raise HTTPException(status_code=409, detail="Email already exists")
@@ -2070,7 +2100,9 @@ def get_interests(x_profile_id: Optional[str] = Header(None, description="Option
                         ORDER BY name
                         """
                     )
-                ).mappings().all()
+                )
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
 
             if not rows:
                 logger.warning("No interests found in database - table may be empty or not exist")
@@ -2266,7 +2298,7 @@ def get_profile_interests(
 
         # Use a connection context to ensure proper result handling
         with engine.connect() as conn:
-            rows = conn.execute(
+            result = conn.execute(
                 text(
                     """
                     set search_path=app,public;
@@ -2275,10 +2307,12 @@ def get_profile_interests(
                     JOIN interests i ON i.id = ui.interest_id
                     WHERE ui.profile_id = :pid
                     ORDER BY ui.weight DESC, i.name
-                    """
+                """
                 ),
                 {"pid": effective_profile_id},
-            ).mappings().all()
+            )
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
 
             interests = [
                 UserInterestOut(
@@ -2918,8 +2952,8 @@ def get_user_activity(
             if not profile_check:
                 raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
             
-            # Get bookmarked events
-            bookmarked_events = conn.execute(
+            # Get bookmarked events - fetch and convert to dicts immediately
+            bookmarked_result = conn.execute(
                 text("""
                     set search_path=app,public;
                     SELECT e.id, e.title, e.start_at, e.end_at, e.url,
@@ -2933,10 +2967,12 @@ def get_user_activity(
                     ORDER BY b.created_at DESC
                 """),
                 {"pid": effective_profile_id},
-            ).mappings().all()
+            )
+            bookmarked_all = bookmarked_result.fetchall()
+            bookmarked_events = [dict(row._mapping) for row in bookmarked_all]
             
             # Get interested events (status = 'interested')
-            interested_events = conn.execute(
+            interested_result = conn.execute(
                 text("""
                     set search_path=app,public;
                     SELECT e.id, e.title, e.start_at, e.end_at, e.url,
@@ -2950,10 +2986,12 @@ def get_user_activity(
                     ORDER BY e.start_at ASC
                 """),
                 {"pid": effective_profile_id},
-            ).mappings().all()
+            )
+            interested_all = interested_result.fetchall()
+            interested_events = [dict(row._mapping) for row in interested_all]
             
             # Get attending events (status = 'attending', future events)
-            attending_events = conn.execute(
+            attending_result = conn.execute(
                 text("""
                     set search_path=app,public;
                     SELECT e.id, e.title, e.start_at, e.end_at, e.url,
@@ -2967,10 +3005,12 @@ def get_user_activity(
                     ORDER BY e.start_at ASC
                 """),
                 {"pid": effective_profile_id, "now": now},
-            ).mappings().all()
+            )
+            attending_all = attending_result.fetchall()
+            attending_events = [dict(row._mapping) for row in attending_all]
             
             # Get attended events (status = 'attended' or past events with status = 'attending')
-            attended_events = conn.execute(
+            attended_result = conn.execute(
                 text("""
                     set search_path=app,public;
                     SELECT e.id, e.title, e.start_at, e.end_at, e.url,
@@ -2985,7 +3025,9 @@ def get_user_activity(
                     ORDER BY e.start_at DESC
                 """),
                 {"pid": effective_profile_id, "now": now},
-            ).mappings().all()
+            )
+            attended_all = attended_result.fetchall()
+            attended_events = [dict(row._mapping) for row in attended_all]
             
             # Convert UUIDs to strings in all event dictionaries
             def convert_event_dict(row):
@@ -3284,10 +3326,12 @@ def add_reminder(
     if not profile_check:
         raise HTTPException(status_code=404, detail=f"Profile {effective_profile_id} not found")
     
-    event_check = run_sql(
+    event_result = run_sql(
         text("set search_path=app,public; SELECT id, start_at FROM events WHERE id::text = :eid"),
         {"eid": event_id},
-    ).mappings().first()
+    )
+    event_row = event_result.fetchone()
+    event_check = dict(event_row._mapping) if event_row else None
     if not event_check:
         raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
     
@@ -4010,8 +4054,8 @@ def get_feedback(
             if not profile_check:
                 raise HTTPException(status_code=404, detail=f"Profile {profile_id} not found")
 
-            # Get feedback with event titles, sorted by newest first
-            rows = conn.execute(
+            # Get feedback with event titles, sorted by newest first - fetch and convert to dicts immediately
+            result = conn.execute(
                 text("""
                     set search_path=app,public;
                     SELECT f.id, f.event_id, e.title as event_title, f.rating, f.review_text, 
@@ -4023,7 +4067,9 @@ def get_feedback(
                     LIMIT :limit
                 """),
                 {"pid": profile_id, "limit": limit},
-            ).mappings().all()
+            )
+            all_rows = result.fetchall()
+            rows = [dict(row._mapping) for row in all_rows]
 
             # Get total count for this profile
             total_count = conn.execute(
