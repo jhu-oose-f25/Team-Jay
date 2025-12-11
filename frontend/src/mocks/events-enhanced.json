@@ -1,0 +1,209 @@
+[
+  {
+    "id": "1",
+    "title": "Jazz Night at The Crown",
+    "description": "An intimate evening of live jazz featuring local musicians and special guests. Perfect for date night or a sophisticated night out.",
+    "startAt": "2024-10-05T19:30:00Z",
+    "endAt": "2024-10-05T23:00:00Z",
+    "venue": {
+      "id": "venue-1",
+      "name": "The Crown",
+      "address": "1910 N Charles St",
+      "addressShort": "Fells Point",
+      "city": "Baltimore",
+      "state": "MD",
+      "zipCode": "21218",
+      "latitude": 39.2904,
+      "longitude": -76.6122,
+      "capacity": 120,
+      "website": "https://thecrownbaltimore.com",
+      "phone": "(410) 555-0123"
+    },
+    "organizer": {
+      "id": "org-1",
+      "name": "Baltimore Jazz Society",
+      "email": "info@baltimorejazz.org",
+      "website": "https://baltimorejazz.org",
+      "description": "Promoting jazz culture in Baltimore since 1985",
+      "verified": true
+    },
+    "distanceMiles": 1.2,
+    "categories": ["Music"],
+    "thumbnailUrl": "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=400&h=225&fit=crop",
+    "popularity": 85,
+    "reasonBlurb": "Trending this week · Popular venue",
+    "price": {
+      "amount": 25,
+      "currency": "USD",
+      "isFree": false
+    },
+    "maxAttendees": 120,
+    "currentAttendees": 78,
+    "tags": ["jazz", "live music", "date night", "cocktails"]
+  },
+  {
+    "id": "2",
+    "title": "Art Walk in Mount Vernon",
+    "description": "Explore Baltimore's vibrant art scene with guided tours of galleries, studios, and public installations in the historic Mount Vernon district.",
+    "startAt": "2024-10-06T14:00:00Z",
+    "endAt": "2024-10-06T18:00:00Z",
+    "venue": {
+      "id": "venue-2",
+      "name": "Mount Vernon Place",
+      "address": "600 N Charles St",
+      "addressShort": "Mount Vernon",
+      "city": "Baltimore",
+      "state": "MD",
+      "zipCode": "21201",
+      "latitude": 39.2971,
+      "longitude": -76.6156,
+      "capacity": 500,
+      "website": "https://mountvernonbaltimore.org"
+    },
+    "organizer": {
+      "id": "org-2",
+      "name": "Baltimore Arts Council",
+      "email": "events@baltimorearts.org",
+      "website": "https://baltimorearts.org",
+      "description": "Supporting local artists and cultural events",
+      "verified": true
+    },
+    "distanceMiles": 0.8,
+    "categories": ["Arts & Theatre", "Outdoors"],
+    "popularity": 72,
+    "reasonBlurb": "New this week · Free event",
+    "price": {
+      "amount": 0,
+      "currency": "USD",
+      "isFree": true
+    },
+    "maxAttendees": 500,
+    "currentAttendees": 234,
+    "tags": ["art", "walking tour", "culture", "free", "family friendly"]
+  },
+  {
+    "id": "3",
+    "title": "Tech Meetup: AI & Machine Learning",
+    "description": "Join Baltimore's tech community for an evening of networking and learning about the latest developments in AI and machine learning.",
+    "startAt": "2024-10-07T18:00:00Z",
+    "endAt": "2024-10-07T21:00:00Z",
+    "venue": {
+      "id": "venue-3",
+      "name": "Innovation Hub",
+      "address": "101 W Fayette St",
+      "addressShort": "Canton",
+      "city": "Baltimore",
+      "state": "MD",
+      "zipCode": "21201",
+      "latitude": 39.2904,
+      "longitude": -76.6122,
+      "capacity": 200,
+      "website": "https://innovationhub.baltimore.gov",
+      "phone": "(410) 555-0456"
+    },
+    "organizer": {
+      "id": "org-3",
+      "name": "Baltimore Tech Meetup",
+      "email": "hello@baltimoretech.org",
+      "website": "https://baltimoretech.org",
+      "description": "Connecting Baltimore's tech professionals",
+      "verified": true
+    },
+    "distanceMiles": 2.1,
+    "categories": ["Tech"],
+    "thumbnailUrl": "https://images.unsplash.com/photo-1518709268805-4e9042af2176?w=400&h=225&fit=crop",
+    "popularity": 68,
+    "reasonBlurb": "High engagement · Professional networking",
+    "price": {
+      "amount": 15,
+      "currency": "USD",
+      "isFree": false
+    },
+    "maxAttendees": 200,
+    "currentAttendees": 156,
+    "tags": ["AI", "machine learning", "networking", "professional development"]
+  },
+  {
+    "id": "4",
+    "title": "Community Garden Volunteer Day",
+    "description": "Help maintain and beautify our community garden while learning about sustainable gardening practices. All skill levels welcome!",
+    "startAt": "2024-10-08T09:00:00Z",
+    "endAt": "2024-10-08T12:00:00Z",
+    "venue": {
+      "id": "venue-4",
+      "name": "Patterson Park Community Garden",
+      "address": "27 S Patterson Park Ave",
+      "addressShort": "Patterson Park",
+      "city": "Baltimore",
+      "state": "MD",
+      "zipCode": "21231",
+      "latitude": 39.2851,
+      "longitude": -76.5806,
+      "capacity": 50,
+      "website": "https://pattersonpark.org"
+    },
+    "organizer": {
+      "id": "org-4",
+      "name": "Patterson Park Community Association",
+      "email": "volunteer@pattersonpark.org",
+      "website": "https://pattersonpark.org",
+      "description": "Building community through park stewardship",
+      "verified": true
+    },
+    "distanceMiles": 1.5,
+    "categories": ["Volunteering", "Outdoors"],
+    "popularity": 45,
+    "reasonBlurb": "Community impact · Family friendly",
+    "price": {
+      "amount": 0,
+      "currency": "USD",
+      "isFree": true
+    },
+    "maxAttendees": 50,
+    "currentAttendees": 23,
+    "tags": ["volunteering", "gardening", "community", "sustainability", "family friendly"]
+  },
+  {
+    "id": "5",
+    "title": "Trivia Night at Max's Taphouse",
+    "description": "Test your knowledge and compete for prizes at Baltimore's most popular trivia night. Teams of up to 6 people welcome!",
+    "startAt": "2024-10-09T19:00:00Z",
+    "endAt": "2024-10-09T22:00:00Z",
+    "venue": {
+      "id": "venue-5",
+      "name": "Max's Taphouse",
+      "address": "737 S Broadway",
+      "addressShort": "Fells Point",
+      "city": "Baltimore",
+      "state": "MD",
+      "zipCode": "21231",
+      "latitude": 39.2831,
+      "longitude": -76.5928,
+      "capacity": 150,
+      "website": "https://maxstaphouse.com",
+      "phone": "(410) 555-0789"
+    },
+    "organizer": {
+      "id": "org-5",
+      "name": "Max's Taphouse",
+      "email": "events@maxstaphouse.com",
+      "website": "https://maxstaphouse.com",
+      "description": "Baltimore's premier beer destination",
+      "verified": true
+    },
+    "distanceMiles": 1.8,
+    "categories": ["Social"],
+    "thumbnailUrl": "https://images.unsplash.com/photo-1514933651103-005eec06c04b?w=400&h=225&fit=crop",
+    "popularity": 92,
+    "reasonBlurb": "Popular weekly event · Great atmosphere",
+    "price": {
+      "amount": 5,
+      "currency": "USD",
+      "isFree": false
+    },
+    "maxAttendees": 150,
+    "currentAttendees": 134,
+    "tags": ["trivia", "beer", "social", "teams", "prizes"]
+  }
+]
+
