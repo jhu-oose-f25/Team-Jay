@@ -3350,7 +3350,7 @@ def add_reminder(
     
     # Upsert reminder
     try:
-        result = run_sql(
+        result = run_sql_first(
             text("""
                 set search_path=app,public;
                 INSERT INTO reminders (id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at)
@@ -3364,7 +3364,10 @@ def add_reminder(
                 RETURNING id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at
             """),
             {"pid": effective_profile_id, "eid": event_id, "minutes": reminder.reminder_minutes},
-        ).mappings().first()
+        )
+        
+        if not result:
+            raise HTTPException(status_code=500, detail="Failed to create reminder")
         
         return ReminderResponse(
             id=result["id"],
@@ -3390,7 +3393,7 @@ def get_reminder(
     header_profile_id = _validate_profile_id_header(x_profile_id)
     effective_profile_id = header_profile_id if header_profile_id else profile_id
     
-    reminder = run_sql(
+    reminder = run_sql_first(
         text("""
             set search_path=app,public;
             SELECT id, profile_id, event_id, reminder_minutes, notified, created_at, updated_at
@@ -3398,7 +3401,7 @@ def get_reminder(
             WHERE profile_id = :pid AND event_id::text = :eid
         """),
         {"pid": effective_profile_id, "eid": event_id},
-    ).mappings().first()
+    )
     
     if not reminder:
         raise HTTPException(status_code=404, detail="Reminder not found")
@@ -3587,7 +3590,7 @@ def send_reminder_notification(
     
     try:
         # Get reminder
-        reminder = run_sql(
+        reminder = run_sql_first(
             text("""
                 set search_path=app,public;
                 SELECT r.id, r.profile_id, r.event_id, r.reminder_minutes, r.notified
@@ -3595,13 +3598,13 @@ def send_reminder_notification(
                 WHERE r.profile_id = :pid AND r.event_id::text = :eid
             """),
             {"pid": effective_profile_id, "eid": event_id},
-        ).mappings().first()
+        )
         
         if not reminder:
             raise HTTPException(status_code=404, detail="Reminder not found")
         
         # Get event details
-        event = run_sql(
+        event = run_sql_first(
             text("""
                 set search_path=app,public;
                 SELECT e.id, e.title, e.description, e.start_at, e.end_at, e.url,
@@ -3610,13 +3613,13 @@ def send_reminder_notification(
                 WHERE e.id::text = :eid
             """),
             {"eid": event_id},
-        ).mappings().first()
+        )
         
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
         
         # Get user profile for email
-        profile = run_sql(
+        profile = run_sql_first(
             text("""
                 set search_path=app,public;
                 SELECT id, email, username, first_name, last_name
@@ -3624,7 +3627,7 @@ def send_reminder_notification(
                 WHERE id = :pid
             """),
             {"pid": effective_profile_id},
-        ).mappings().first()
+        )
         
         if not profile:
             raise HTTPException(status_code=404, detail="Profile not found")
@@ -4114,7 +4117,7 @@ def get_event_provenance(event_id: str):
     """
     try:
         # Get event base provenance
-        result = run_sql(
+        result = run_sql_first(
             text("""
                 set search_path=app,public;
                 select id, canonical_event_id, provider, external_id, fetched_at, last_seen
@@ -4122,7 +4125,7 @@ def get_event_provenance(event_id: str):
                 where id = :event_id
             """),
             {"event_id": str(event_id)}
-        ).mappings().first()
+        )
         
         if not result:
             raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
@@ -4658,7 +4661,7 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
         provider = "firebase"  # Default for email/password
         
         # Check if profile exists with this Firebase UID or email
-        existing_profile = run_sql(
+        existing_profile = run_sql_first(
             text("""
                 SET search_path = app, public;
                 SELECT id, username, email, first_name, last_name, avatar_url, provider, provider_id
@@ -4668,7 +4671,7 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
                 LIMIT 1
             """),
             {"provider_id": provider_id, "email": email}
-        ).mappings().first()
+        )
         
         if existing_profile:
             # Update provider_id if not set
@@ -4691,10 +4694,10 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
             # Update username if provided and different
             if request.username and request.username != existing_profile.get("username"):
                 # Check if new username is available
-                username_check = run_sql(
+                username_check = run_sql_first(
                     text("SELECT id FROM profiles WHERE username = :username AND id != :id"),
                     {"username": request.username, "id": existing_profile["id"]}
-                ).mappings().first()
+                )
                 
                 if not username_check:
                     run_sql(
@@ -4707,14 +4710,14 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
                         {"id": existing_profile["id"], "username": request.username}
                     )
                     # Reload profile to get updated username
-                    existing_profile = run_sql(
+                    existing_profile = run_sql_first(
                         text("""
                             SET search_path = app, public;
                             SELECT id, username, email, first_name, last_name, avatar_url
                             FROM profiles WHERE id = :id
                         """),
                         {"id": existing_profile["id"]}
-                    ).mappings().first()
+                    )
             
             return OAuthAuthResponse(
                 profile_id=existing_profile["id"],
@@ -4735,10 +4738,10 @@ async def authenticate_firebase(request: FirebaseAuthRequest):
             # Ensure username is unique
             counter = 1
             username_base = username
-            while run_sql(
+            while run_sql_first(
                 text("SELECT id FROM profiles WHERE username = :username"),
                 {"username": username}
-            ).mappings().first():
+            ):
                 username = f"{username_base}{counter}"
                 counter += 1
         else:

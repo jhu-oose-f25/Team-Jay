@@ -91,6 +91,36 @@ def run_sql(query: Any, params: Optional[Mapping[str, Any]] = None) -> CursorRes
         return result
 
 
+def run_sql_first(query: Any, params: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
+    """
+    Execute SQL and return the first row as a plain dict while the connection is open.
+
+    This buffers the row before the connection closes, avoiding "cursor already closed".
+    """
+    params = params or {}
+    if isinstance(query, str):
+        query = text(query)
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(query, params)
+        row = result.fetchone()
+        return dict(row._mapping) if row else None
+
+
+def run_sql_all(query: Any, params: Optional[Mapping[str, Any]] = None) -> list[dict]:
+    """
+    Execute SQL and return all rows as a list of dicts while the connection is open.
+
+    This buffers all rows before the connection closes, avoiding "cursor already closed".
+    """
+    params = params or {}
+    if isinstance(query, str):
+        query = text(query)
+    with engine.begin() as conn:
+        result = conn.execution_options(stream_results=False).execute(query, params)
+        rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
+
+
 def sync_event_geom() -> int:
     """
     Sync the geom column for all events with lat/lon but missing geom.
