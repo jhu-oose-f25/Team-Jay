@@ -182,16 +182,36 @@ export default function Home() {
         } catch (apiError) {
           console.error("Backend API failed:", apiError);
           setBackendConnected(false);
+          
+          // Extract more detailed error information
+          let errorMessage = "Failed to load events. Please try again.";
+          if (apiError instanceof Error) {
+            errorMessage = apiError.message;
+            // Log the full error for debugging
+            console.error("Full API error details:", {
+              message: apiError.message,
+              name: apiError.name,
+              stack: apiError.stack,
+              filters: filters,
+            });
+          } else {
+            console.error("Unknown API error:", apiError);
+          }
+          
           // Don't use mock data - show error instead
-          throw new Error(
-            apiError instanceof Error 
-              ? apiError.message 
-              : "Failed to load events from API. Please check if the backend server is running."
-          );
+          throw new Error(errorMessage);
         }
       } catch (err) {
-        setError("Failed to load events. Please try again.");
-        console.error("Error loading events:", err);
+        // Provide more detailed error message
+        const errorMsg = err instanceof Error 
+          ? err.message 
+          : "Failed to load events. Please try again.";
+        setError(errorMsg);
+        console.error("Error loading events:", {
+          error: err,
+          filters: filters,
+          profileId: profileId,
+        });
       } finally {
         setIsLoading(false);
       }
@@ -335,8 +355,12 @@ export default function Home() {
   }, [
     filters.datePreset,
     filters.categories,
+    filters.noiseLevels,
+    filters.groupTypes,
     filters.distance,
     filters.rankBy,
+    filters.bookmarkedOnly,
+    filters.friendsOnly,
     profileLoading,
     loadEvents,
   ]);
@@ -366,7 +390,10 @@ export default function Home() {
   if (error) {
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-        <ErrorState onRetry={handleRetry} />
+        <ErrorState 
+          onRetry={handleRetry}
+          description={error} // Show the actual error message
+        />
       </div>
     );
   }
